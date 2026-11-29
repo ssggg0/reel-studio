@@ -239,6 +239,7 @@
       end: +c.end,
       sfx: c.sfx || '',
       sfxAt: c.sfxAt == null ? null : +c.sfxAt,
+      sfxVol: c.sfxVol == null ? null : +c.sfxVol,
       accent: c.accent || '',
       comment: { on: false, text: '', name: '시청자' }
     }));
@@ -430,10 +431,15 @@
     el('cueList').addEventListener('change', e => {
       const row = e.target.closest('.cue'); if (!row) return;
       const c = S.project.cues.find(x => x.id === row.dataset.id); if (!c) return;
-      if (e.target.classList.contains('cue-sfx')) { c.sfx = e.target.value; if (!c.sfx) c.sfxAt = null; if (c.sfx) A.playSfx(c.sfx); updateCueDuration(row, c); touch(); renderCues(); }
+      if (e.target.classList.contains('cue-sfx')) { const prev = c.sfx; c.sfx = e.target.value; if (!c.sfx) { c.sfxAt = null; c.sfxVol = null; } else if (c.sfx !== prev) { c.sfxVol = null; } if (c.sfx) A.playSfx(c.sfx, 0, sfxVolOf(c)); updateCueDuration(row, c); touch(); renderCues(); }
       if (e.target.classList.contains('cue-sfxat')) {
         const v = e.target.value;
         c.sfxAt = (v === '' || v == null) ? null : Math.max(0, +v);
+        updateCueDuration(row, c); touch();
+      }
+      if (e.target.classList.contains('cue-sfxvol')) {
+        const v = e.target.value;
+        c.sfxVol = (v === '' || v == null) ? null : Math.max(0, Math.min(300, +v));
         updateCueDuration(row, c); touch();
       }
       if (e.target.classList.contains('cue-cmt-on')) { c.comment.on = e.target.checked; updateCueDuration(row, c); touch(); drawStatic(); paintOverlay(true); }
@@ -445,7 +451,7 @@
         S.project.cues = S.project.cues.filter(x => x.id !== c.id);
         renderCues(); touch(); drawStatic(); paintOverlay(true); return;
       }
-      if (e.target.classList.contains('cue-play')) { jumpStageToCue(c.start); drawStatic(); A.playSfx(c.sfx || 'pop'); return; }
+      if (e.target.classList.contains('cue-play')) { jumpStageToCue(c.start); drawStatic(); A.playSfx(c.sfx || 'pop', 0, sfxVolOf(c)); return; }
       if (e.target.classList.contains('cue-no')) { jumpStageToCue(c.start); drawStatic(); return; }
       if (e.target.closest('.cue-more') || e.target.closest('.cue-meta')) {
         const extra = row.querySelector('.cue-extra');
@@ -1818,9 +1824,14 @@
   /* ── cues ───────────────────────────────────────────── */
   function autoGrow(t) { t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight) + 'px'; }
   function cueMetaText(c) {
-    const sfx = c.sfx ? (RS.sfxName(c.sfx) + (c.sfxAt != null ? ' @' + (+c.sfxAt).toFixed(2) + 's' : '')) : '없음';
+    const sfx = c.sfx ? (RS.sfxName(c.sfx) + (c.sfxAt != null ? ' @' + (+c.sfxAt).toFixed(2) + 's' : '') + (c.sfxVol != null ? ' · ' + Math.round(c.sfxVol) + '%' : '')) : '없음';
     const cmt = c.comment && c.comment.on ? ('댓글: ' + (c.comment.text || '내용 없음')) : '댓글 없음';
     return (+c.start).toFixed(1) + '~' + (+c.end).toFixed(1) + 's · 효과음: ' + sfx + ' · ' + cmt;
+  }
+  /* 큐별 효과음 음량 배율 (1 = 100%) */
+  function sfxVolOf(c) {
+    const v = c && c.sfxVol;
+    return (v == null || v === '' || isNaN(+v)) ? 1 : Math.max(0, Math.min(3, (+v) / 100));
   }
   function updateCueDuration(row, c) {
     const d = row.querySelector('.cue-dur');
@@ -1880,7 +1891,8 @@
             </select>
             <label class="cmt-toggle"><input type="checkbox" class="cue-cmt-on"${c.comment.on ? ' checked' : ''}> 댓글</label>
             <input class="cmt-text" placeholder="댓글 내용" value="${U.esc(c.comment.text || '')}">
-            ${c.sfx ? `<label class="sfx-at" title="효과음이 터지는 시각(초) — 비우면 큐 시작에 맞춥니다">⏱ <input class="cue-sfxat" type="number" step="0.05" min="0" placeholder="자동" value="${c.sfxAt != null ? (+c.sfxAt).toFixed(2) : ''}" aria-label="효과음 시각">s</label>` : ''}
+            ${c.sfx ? `<label class="sfx-at" title="효과음이 터지는 시각(초) — 비우면 큐 시작에 맞춥니다">⏱ <input class="cue-sfxat" type="number" step="0.05" min="0" placeholder="자동" value="${c.sfxAt != null ? (+c.sfxAt).toFixed(2) : ''}" aria-label="효과음 시각">s</label>
+            <label class="sfx-at" title="효과음 음량(100% = 기본)">🔉 <input class="cue-sfxvol" type="number" step="5" min="0" max="300" placeholder="100" value="${c.sfxVol != null ? Math.round(c.sfxVol) : ''}" aria-label="효과음 음량">%</label>` : ''}
           </div>
         </div>`;
       list.appendChild(row);
@@ -2098,7 +2110,7 @@
     A.duck(narrating);
     p.cues.forEach(c => {
       if (!c.sfx || firedSfx.has(c.id)) return;
-      if (cueSfxHit(c, t)) { firedSfx.add(c.id); A.playSfx(c.sfx); }
+      if (cueSfxHit(c, t)) { firedSfx.add(c.id); A.playSfx(c.sfx, 0, sfxVolOf(c)); }
     });
   }
 
@@ -2596,7 +2608,7 @@
       if (done) return;
       const t = (performance.now() - wallStart) / 1000;
       try { R.draw(ctx, W, H, p, t, { guide: false }); } catch (e) { window.__rsErrors.push('export draw: ' + e.message); }
-      p.cues.forEach(c => { if (c.sfx && !fired.has(c.id) && cueSfxHit(c, t)) { fired.add(c.id); A.playSfx(c.sfx); } });
+      p.cues.forEach(c => { if (c.sfx && !fired.has(c.id) && cueSfxHit(c, t)) { fired.add(c.id); A.playSfx(c.sfx, 0, sfxVolOf(c)); } });
       const pct = Math.min(99, Math.round((t / dur) * 100));
       el('xProgBar').style.width = pct + '%';
       el('xProgTxt').textContent = pct + '%';

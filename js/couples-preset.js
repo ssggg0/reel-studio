@@ -27,7 +27,7 @@
     },
     cues: [
       { index: 1, start: 0.0, end: 1.3, text: "[[9]]만 나오면 이기는 거임", tone: "want", accent: "#FFD400" },
-      { index: 2, start: 1.333, end: 2.3, text: "[[9]]!! [[9]] 좀!!", tone: "want", accent: "#FFD400", sfx: "p001", sfxAt: 2.05 },
+      { index: 2, start: 1.333, end: 2.3, text: "[[9]]!! [[9]] 좀!!", tone: "want", accent: "#FFD400", sfx: "p001", sfxVol: 16, sfxAt: 2.05 },
       { index: 3, start: 2.333, end: 3.133, text: "[[9]]!! [[9]]!! [[9]]!!", tone: "want", accent: "#FFD400" },
       { index: 4, start: 3.2, end: 4.1, text: "제발 [[9]] 한 장만", tone: "want", accent: "#FFD400" },
       { index: 5, start: 4.6, end: 5.4, text: "또 [[9]]가 아니잖아;;", tone: "gasp", accent: "#FF5F72" },
@@ -46,7 +46,7 @@
       { index: 18, start: 28.033, end: 29.0, text: "[[9]] 좀 나와라!!", tone: "want", accent: "#FFD400" },
       { index: 19, start: 29.667, end: 30.833, text: "[[9]]!!!!", tone: "want", accent: "#FFD400" },
       { index: 20, start: 31.767, end: 33.233, text: "[[9]]라고 했는데?", tone: "gasp", accent: "#FF5F72" },
-      { index: 21, start: 33.267, end: 34.033, text: "[[1]]?! 😤", tone: "gasp", accent: "#FF5F72", sfx: "p005", sfxAt: 33.3 },
+      { index: 21, start: 33.267, end: 34.033, text: "[[1]]?! 😤", tone: "gasp", accent: "#FF5F72", sfx: "p005", sfxVol: 10, sfxAt: 33.3 },
       { index: 22, start: 34.933, end: 37.133, text: "말도 안 돼 ㅋㅋ [[1]]이라니", tone: "gasp", accent: "#FF5F72" },
       { index: 23, start: 38.333, end: 40.067, text: "[[9]]!! [[9]]!!", tone: "want", accent: "#FFD400" },
       { index: 24, start: 40.1, end: 42.2, text: "제발 [[9]]!!!!", tone: "want", accent: "#FFD400" },
@@ -56,8 +56,8 @@
       { index: 28, start: 48.467, end: 50.267, text: "그래… [[천천히]] 가자", tone: "gasp", accent: "#FF5F72" },
       { index: 29, start: 50.467, end: 52.067, text: "[[천천히]]… 천천히…", tone: "gasp", accent: "#FF5F72" },
       { index: 30, start: 53.467, end: 55.667, text: "[[안 돼]] 안 돼 안 돼!!", tone: "gasp", accent: "#FF5F72" },
-      { index: 31, start: 55.7, end: 56.867, text: "이래서 포기하면 [[안 된댔어]]", tone: "calm", accent: "#4FE3C1", sfx: "p002", sfxAt: 55.62 },
-      { index: 32, start: 57.067, end: 59.167, text: "[[역전]]은 있는 거니까", tone: "calm", accent: "#4FE3C1", sfx: "p072", sfxAt: 57.9 },
+      { index: 31, start: 55.7, end: 56.867, text: "이래서 포기하면 [[안 된댔어]]", tone: "calm", accent: "#4FE3C1", sfx: "p002", sfxVol: 22, sfxAt: 55.62 },
+      { index: 32, start: 57.067, end: 59.167, text: "[[역전]]은 있는 거니까", tone: "calm", accent: "#4FE3C1", sfx: "p072", sfxVol: 25, sfxAt: 57.9 },
     ],
     titles: [
       { id: 1, lines: ["[[9]] 하나만 나오면 끝인데", "세상이 이렇게 안 도와줌"], tone: "gasp" },

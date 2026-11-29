@@ -303,14 +303,15 @@
     return ids.length ? A.preloadSfxPack(ids) : Promise.resolve(0);
   };
 
-  function playPackSfx(id) {
+  function playPackSfx(id, vol) {
     const it = PACK_BY_ID[id];
     if (!it || !ctx) return;
+    const k = (vol == null || isNaN(+vol)) ? 1 : Math.max(0, Math.min(3, +vol));
     const fire = buf => {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       const g = ctx.createGain();
-      g.gain.value = it.g == null ? 1 : it.g;
+      g.gain.value = (it.g == null ? 1 : it.g) * k;
       src.connect(g); g.connect(A.sfxBus);
       src.start(ctx.currentTime + 0.005);
     };
@@ -320,11 +321,14 @@
   }
 
   /* ── SFX ────────────────────────────────────────────── */
-  A.playSfx = function (id, when) {
+  /* vol = 큐별 음량 배율(1 = 100%) */
+  A.playSfx = function (id, when, vol) {
     if (!id || !ensure()) return;
-    if (PACK_BY_ID[id]) { playPackSfx(id); return; }
+    if (PACK_BY_ID[id]) { playPackSfx(id, vol); return; }
     const t = Math.max(ctx.currentTime + 0.01, when || 0);
-    const bus = A.sfxBus;
+    const k = (vol == null || isNaN(+vol)) ? 1 : Math.max(0, Math.min(3, +vol));
+    let bus = A.sfxBus;
+    if (k !== 1) { bus = ctx.createGain(); bus.gain.value = k; bus.connect(A.sfxBus); }
     if (id === 'pop') {
       tone(bus, { t, freq: 780, glide: 320, dur: 0.12, gain: 0.16, type: 'sine', attack: 0.002 });
       noise(bus, { t, dur: 0.05, freq: 3000, gain: 0.05, q: 1 });
