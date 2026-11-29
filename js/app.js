@@ -107,6 +107,13 @@
       lastOverlayKey = '';
       paintOverlay(true);
       updateScriptStatus();
+      const sv = el('stageVideo');
+      if (sv && stage.kind === 'video' && sv.paused) { try { const pr = sv.play(); if (pr && pr.catch) pr.catch(() => {}); } catch (e) {} }
+    } else {
+      /* 다른 탭으로 가면 2단계 영상은 잠시 멈춥니다 — 숨은 화면 디코딩으로 iOS 메모리를 잡아먹지 않게 */
+      const sv = el('stageVideo');
+      if (sv && !sv.paused) { try { sv.pause(); } catch (e) {} }
+      if (stage.kind === 'youtube') { const fr = el('stageIframe'); if (fr) fr.removeAttribute('src'); stage.kind = 'none'; }
     }
     const main = el('main');
     if (main) main.scrollTop = 0;
@@ -139,6 +146,13 @@
       }
     });
     window.addEventListener('resize', U.debounce(() => { resizeStage(); drawStatic(); }, 150));
+    /* 화면을 벗어나면 재생만 멈춥니다 (렌더 중에는 건드리지 않음) */
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden || S.ui.exporting) return;
+      const sv = el('stageVideo');
+      if (sv && !sv.paused) { try { sv.pause(); } catch (e) {} }
+      try { pause(); } catch (e) {}
+    });
   }
 
   /* ── video element ──────────────────────────────────── */
@@ -462,6 +476,8 @@
         if (more) { more.classList.toggle('on', willOpen); more.setAttribute('aria-expanded', String(willOpen)); }
         selectCue(c.id, true);
         if (willOpen) {
+          const sel = row.querySelector('.cue-sfx');
+          if (sel) fillSfxSelect(sel, c);
           const t = row.querySelector('.cue-start');
           if (t && window.matchMedia('(min-width: 1001px)').matches) setTimeout(() => t.focus(), 30);
         }
@@ -531,14 +547,29 @@
     const p = S.project, W = box.W, H = box.H, k = box.k;
     const cue = overlayCue();
     const cKey = cue ? [cue.id, cue.text, cue.accent || '', cue.comment && cue.comment.on, cue.comment && cue.comment.text, cue.comment && cue.comment.name].join('~') : '';
-    const key = [p.presetId, cKey, S.ui.pinnedCue || '', p.hook.line1, p.hook.line2, p.hook.style, p.hook.on,
-      p.sub.fontSize, p.sub.box, p.card.on, p.card.style, Math.round(W), Math.round(H)].join('|');
+    const key = [p.presetId, cKey, S.ui.pinnedCue || '', p.ratio,
+      p.hook.line1, p.hook.line2, p.hook.style, p.hook.on, p.hook.size, p.hook.color, p.hook.accent, p.hook.bg, p.hook.pad, p.hook.lh, p.hook.band,
+      p.sub.fontSize, p.sub.box, p.sub.pos, p.sub.accent, p.sub.weight, p.sub.boxColor, p.sub.radius, p.sub.stroke, p.sub.autoNumber, p.sub.on,
+      p.card.on, p.card.style, p.card.x, p.card.y, p.card.scale, p.card.bg, p.card.radius, p.card.name,
+      p.grade, p.bright, p.contrast, p.sat,
+      Math.round(W), Math.round(H)].join('|');
     if (!force && key === lastOverlayKey) return;
     lastOverlayKey = key;
+
+    /* 0) 비네팅 — 캔버스 렌더(drawVignette)와 같은 반지름·농도 */
+    const ovVig = el('ovVig');
+    if (ovVig) {
+      const r0 = Math.min(W, H) * 0.22, r1 = Math.max(W, H) * 0.72;
+      const a = (p.grade || 'none') === 'none' ? 0.28 : 0.42;
+      ovVig.style.background = 'radial-gradient(circle ' + r1.toFixed(1) + 'px at 50% 50%, rgba(0,0,0,0) '
+        + (r0 / r1 * 100).toFixed(1) + '%, rgba(0,0,0,' + a + ') 100%)';
+    }
 
     /* 1) 상단 제목 띠 */
     const hk = p.hook || {};
     const ovHook = el('ovHook');
+    const hkBar = el('ovHkBar');
+    if (hkBar) hkBar.style.display = 'none';
     if (ovHook) {
       const l1 = ovHook.querySelector('.ovh-l1'), l2 = ovHook.querySelector('.ovh-l2');
       const hs = hk.style || 'band';
@@ -547,93 +578,106 @@
       if (!on) { ovHook.style.cssText = 'display:none'; }
       else {
         const size = (hk.size || 54) * k;
-        const lh = size * (hk.lh || 1.26);
+        const rate = hk.lh || 1.26;
+        const lh1 = size * rate, lh2 = size * 0.9 * rate;
         const lines = (hk.line1 ? 1 : 0) + (hk.line2 ? 1 : 0);
-        const textH = lines * lh;
+        const textH = (hk.line1 ? lh1 : 0) + (hk.line2 ? lh2 : 0);
         const padH = (hk.pad == null ? 0.028 : hk.pad) * H;
         l1.innerHTML = richHTML(hk.line1, hk.accent);
         l2.innerHTML = richHTML(hk.line2, hk.accent);
         l1.style.cssText = 'display:' + (hk.line1 ? 'block' : 'none') + ';color:' + (hk.color || '#FFFFFF')
-          + ';font-family:' + (hk.font || 'inherit') + ';font-size:' + size + 'px;line-height:' + lh + 'px;font-weight:900';
+          + ';font-family:' + (hk.font || 'inherit') + ';font-size:' + size + 'px;line-height:' + lh1 + 'px;font-weight:900';
         l2.style.cssText = 'display:' + (hk.line2 ? 'block' : 'none') + ';color:' + (hk.accent || '#FFFFFF')
-          + ';font-family:' + (hk.font || 'inherit') + ';font-size:' + (size * 0.9) + 'px;line-height:' + (lh * 0.9) + 'px;font-weight:900';
-        let s = 'display:flex;flex-direction:column;justify-content:center;position:absolute;';
+          + ';font-family:' + (hk.font || 'inherit') + ';font-size:' + (size * 0.9) + 'px;line-height:' + lh2 + 'px;font-weight:900';
+        let s = 'display:flex;flex-direction:column;justify-content:center;position:absolute;box-sizing:border-box;letter-spacing:normal;';
         if (hs === 'band') {
           s += 'left:0;right:0;top:0;height:' + Math.max(H * 0.081, textH + padH) + 'px;text-align:center;'
             + 'padding:0 ' + (W * 0.07) + 'px;background:' + (hk.bg || '#000000') + ';';
         } else if (hs === 'pill') {
           const padX = W * 0.05, padY = H * 0.014;
           const stripe = Math.max(9, W * 0.017);
-          s += 'left:50%;top:' + (H * 0.048) + 'px;transform:translateX(-50%);width:max-content;max-width:90%;text-align:left;'
+          s += 'left:50%;top:' + (H * 0.048) + 'px;transform:translateX(-50%);width:max-content;max-width:' + (W * 0.9) + 'px;text-align:left;'
             + 'padding:' + padY + 'px ' + padX + 'px;background:' + (hk.bg || '#101B36') + ';'
             + 'border-left:' + stripe + 'px solid ' + (hk.accent || '#FF4B3E') + ';'
             + 'border-radius:' + Math.min((textH + padY * 2) / 2, 34 * k) + 'px;box-shadow:0 8px 20px rgba(0,0,0,.45);';
         } else if (hs === 'card') {
           const padX = W * 0.038, padY = H * 0.014;
-          s += 'left:50%;top:' + (H * 0.052) + 'px;transform:translateX(-50%);width:max-content;max-width:86%;text-align:left;'
+          s += 'left:50%;top:' + (H * 0.052) + 'px;transform:translateX(-50%);width:max-content;max-width:' + ((W * 0.86) + padX * 2) + 'px;text-align:left;' 
             + 'padding:' + padY + 'px ' + padX + 'px;background:' + (hk.bg || '#FFFFFF') + ';'
             + 'border-radius:' + (26 * k) + 'px;box-shadow:0 8px 22px rgba(0,0,0,.35);';
         } else {
           const center = H * (hk.band ? hk.band * 0.5 : 0.075);
           s += 'left:0;right:0;top:' + Math.max(0, center - textH / 2) + 'px;text-align:center;'
             + 'padding:0 ' + (W * 0.07) + 'px;text-shadow:0 3px 14px rgba(0,0,0,.85);';
+          /* 캔버스 plain 스타일의 강조 밍줄도 함께 (렌더와 같은 위치·폭) */
+          if (hkBar) {
+            const lastText = hk.line2 || hk.line1 || '';
+            const lastSize = hk.line2 ? size * 0.9 : size;
+            const lay = RS.fit.layout(U.rich(lastText, false), lastSize, 900, hk.font || 'inherit', W * 0.86);
+            const lastW = lay.lines.length ? lay.lines[lay.lines.length - 1].w : 0;
+            const bw = Math.min(lastW * 0.5, W * 0.3), bh = Math.max(4, size * 0.075);
+            hkBar.style.cssText = 'display:block;position:absolute;left:50%;transform:translateX(-50%);'
+              + 'width:' + bw.toFixed(1) + 'px;height:' + bh.toFixed(1) + 'px;'
+              + 'bottom:' + (-(size * 0.12 + bh)).toFixed(1) + 'px;background:' + (hk.accent || '#D8FF3E') + ';';
+          }
         }
         ovHook.style.cssText = s;
       }
     }
 
-    /* 2) 자막 (별도 레이어) */
+    /* 2) 자막 (별도 레이어) — 캔버스 렌더와 같은 상자·같은 줄바꿈 (RS.geom 공용) */
     const sb = p.sub || {};
     const ovSub = el('ovSub');
+    const geoH = RS.GEO_H(p.ratio);
+    const gk = H / geoH;                       /* 1080×1920 좌표 → 화면 픽셀 */
     if (ovSub) {
-      if (!cue) { ovSub.style.cssText = 'display:none'; ovSub.innerHTML = ''; }
+      const g = cue ? RS.geom.sub(p, cue, geoH) : null;
+      if (!g || !g.lines.length) { ovSub.style.cssText = 'display:none'; ovSub.innerHTML = ''; }
       else {
-        const fs = (sb.fontSize || 62) * k;
-        let s = 'display:block;position:absolute;left:50%;transform:translateX(-50%);'
-          + 'width:max-content;max-width:' + (W * 0.86) + 'px;text-align:center;'
-          + 'font-size:' + fs + 'px;font-weight:' + (sb.weight || 900) + ';line-height:1.24;'
-          + 'font-family:' + (sb.font || 'inherit') + ';color:#FFFFFF;';
+        let s = 'display:block;position:absolute;overflow:visible;box-sizing:border-box;text-align:center;white-space:nowrap;'
+          + 'left:' + ((W - g.boxW * gk) / 2).toFixed(2) + 'px;top:' + (g.top * gk).toFixed(2) + 'px;'
+          + 'width:' + (g.boxW * gk).toFixed(2) + 'px;height:' + (g.boxH * gk).toFixed(2) + 'px;'
+          + 'padding:' + (g.padY * gk).toFixed(2) + 'px ' + (g.padX * gk).toFixed(2) + 'px;'
+          + 'font-size:' + (g.fs * gk).toFixed(2) + 'px;font-weight:' + (g.weight || 900) + ';'
+          + 'line-height:' + (g.lh * gk).toFixed(2) + 'px;letter-spacing:normal;'
+          + 'font-family:' + g.family + ';color:#FFFFFF;text-shadow:none;';
         if (sb.box) {
           s += 'background:' + (sb.boxColor || 'rgba(0,0,0,.7)') + ';'
-            + 'border-radius:' + ((sb.radius || 0) * k) + 'px;'
-            + 'padding:' + (fs * 0.3) + 'px ' + (fs * 0.42) + 'px;';
+            + 'border-radius:' + ((sb.radius || 0) * gk) + 'px;';
         } else if (sb.stroke) {
-          s += '-webkit-text-stroke:' + (sb.stroke * k * 0.75) + 'px #000;paint-order:stroke fill;';
+          s += '-webkit-text-stroke:' + (sb.stroke * gk) + 'px #000;paint-order:stroke fill;';
         } else {
-          s += 'text-shadow:0 3px 12px rgba(0,0,0,.9),0 1px 3px rgba(0,0,0,.9);';
+          s += 'text-shadow:' + (0.05 * g.fs * gk).toFixed(1) + 'px ' + (0.2 * g.fs * gk).toFixed(1) + 'px ' + (0.85 * g.fs * gk).toFixed(1) + 'px rgba(0,0,0,.9),0 1px 3px rgba(0,0,0,.9);';
         }
-        ovSub.innerHTML = richHTML(cue.text, cue.accent || sb.accent, sb.autoNumber);
-        ovSub.style.cssText = s + 'top:0px;opacity:0';
-        const h = ovSub.offsetHeight || fs * 1.4;
-        const cy = U.clamp(H * (sb.pos || 0.78), h / 2 + H * 0.04, H - h / 2 - H * 0.03);
-        ovSub.style.top = (cy - h / 2) + 'px';
-        ovSub.style.opacity = '1';
+        ovSub.innerHTML = RS.fit.html(g.lines, cue.accent || sb.accent, U.esc);
+        ovSub.style.cssText = s;
       }
     }
 
-    /* 3) 댓글 박스 */
+    /* 3) 댓글 박스 — 렌더와 같은 상자(폭·높이·위치·줄바꿈) */
     const cd = p.card || {};
     const ovCmt = el('ovCmt');
     if (ovCmt) {
-      const on = !!(cd.on && cue && cue.comment && cue.comment.on && String(cue.comment.text || '').trim());
-      if (!on) { ovCmt.style.cssText = 'display:none'; ovCmt.innerHTML = ''; }
+      const g = RS.geom.card(p, cue, geoH);
+      if (!g) { ovCmt.style.cssText = 'display:none'; ovCmt.innerHTML = ''; }
       else {
-        const fs2 = 30 * k * (cd.scale || 1);
-        const av = fs2 * 2.1;
-        const name = cue.comment.name || cd.name || '시청자';
-        const hue = (name.length * 7.3 + name.charCodeAt(0)) % 360;
-        let s = 'display:flex;align-items:center;position:absolute;gap:' + (fs2 * 0.7) + 'px;'
-          + 'left:' + (W * (cd.x == null ? 0.06 : cd.x)) + 'px;top:' + (H * (cd.y == null ? 0.6 : cd.y)) + 'px;'
-          + 'max-width:' + (W * 0.76) + 'px;padding:' + (fs2 * 0.55) + 'px ' + (fs2 * 0.62) + 'px;'
-          + 'background:' + (cd.bg || 'rgba(15,17,22,.88)') + ';'
-          + 'border-radius:' + ((cd.radius || 0) * (cd.style === 'bubble' ? k : 1)) + 'px;'
-          + 'box-shadow:0 6px 18px rgba(0,0,0,.35);';
+        const fs2 = g.fs;
+        const hue = (g.name.length * 7.3 + g.name.charCodeAt(0)) % 360;
+        let s = 'display:flex;align-items:center;box-sizing:border-box;position:absolute;overflow:hidden;'
+          + 'left:' + (g.x * gk).toFixed(2) + 'px;top:' + (g.y * gk).toFixed(2) + 'px;'
+          + 'width:' + (g.boxW * gk).toFixed(2) + 'px;height:' + (g.boxH * gk).toFixed(2) + 'px;'
+          + 'padding:0 ' + (g.padX * 0.9 * gk).toFixed(2) + 'px 0 ' + (g.padX * 0.9 * gk).toFixed(2) + 'px;'
+          + 'gap:' + (g.padX * 0.7 * gk).toFixed(2) + 'px;background:' + (cd.bg || 'rgba(15,17,22,.88)') + ';'
+          + 'border-radius:' + ((cd.radius || 0) * (cd.style === 'bubble' ? gk : 1)) + 'px;'
+          + 'box-shadow:0 6px 18px rgba(0,0,0,.35);letter-spacing:normal;';
         ovCmt.style.cssText = s;
-        ovCmt.innerHTML = '<span class="ovc-av" style="width:' + av + 'px;height:' + av + 'px;font-size:' + (av * 0.44)
-          + 'px;background:hsl(' + Math.round(hue) + ',58%,52%)">' + U.esc(String(name).slice(0, 1)) + '</span>'
-          + '<span class="ovc-body"><b class="ovc-name" style="font-size:' + (fs2 * 0.66) + 'px">' + U.esc(name) + '</b>'
-          + '<span class="ovc-text" style="font-size:' + fs2 + 'px;line-height:1.35">'
-          + richHTML(cue.comment.text, sb.accent, false) + '</span></span>';
+        ovCmt.innerHTML = '<span class="ovc-av" style="width:' + (g.av * gk).toFixed(2) + 'px;height:' + (g.av * gk).toFixed(2)
+          + 'px;font-size:' + (g.av * 0.44 * gk).toFixed(2)
+          + 'px;background:hsl(' + Math.round(hue) + ',58%,52%)">' + U.esc(String(g.name).slice(0, 1)) + '</span>'
+          + '<span class="ovc-body" style="gap:0"><b class="ovc-name" style="font-size:' + (fs2 * 0.66 * gk).toFixed(2)
+          + 'px;line-height:1.2">' + U.esc(g.name) + '</b>'
+          + '<span class="ovc-text" style="font-size:' + (fs2 * gk).toFixed(2) + 'px;line-height:' + (g.lh * gk).toFixed(2) + 'px;white-space:nowrap">'
+          + RS.fit.html(g.lines, sb.accent, U.esc) + '</span></span>';
       }
     }
   }
@@ -641,15 +685,7 @@
   /* 색감·확대는 '필터'처럼 영상에만 입힙니다 (레이어는 그대로) */
   function paintStageMedia() {
     const p = S.project;
-    const grade = {
-      none: '', vivid: 'contrast(1.14) saturate(1.26)',
-      cine: 'contrast(1.1) saturate(.92) brightness(.95) sepia(.06)',
-      warm: 'sepia(.16) saturate(1.1) brightness(1.06)',
-      cool: 'hue-rotate(8deg) saturate(1.04) brightness(.98)',
-      mono: 'grayscale(1) contrast(1.08)'
-    }[p.grade || 'none'] || '';
-    const b = 1 + (p.bright || 0) / 100, c = 1 + (p.contrast || 0) / 100, s = 1 + (p.sat || 0) / 100;
-    const filter = 'brightness(' + b.toFixed(3) + ') contrast(' + c.toFixed(3) + ') saturate(' + s.toFixed(3) + ')' + (grade ? ' ' + grade : '');
+    const filter = RS.videoFilter(p);
     const zoom = p.zoom || 1;
     const off = p.offset == null ? 0.5 : p.offset;
     ['stageVideo', 'stageIframe'].forEach(id => {
@@ -782,8 +818,9 @@
     const dur = U.totalDur(S.project) || 1;
     if (stagePlaying() && !S.ui.pinnedCue) {
       const v = el('stageVideo');
-      /* 내려받은 영상은 영상 시간 그대로 자막을 맞춥니다 (밀리지 않게) */
-      if (stage.kind === 'video' && v && v.duration && !v.paused && !v.ended) stage.capT = v.currentTime;
+      /* 내려받은 영상은 영상 시간 그대로 자막을 맞춥니다 (밀리지 않게)
+         · 탐색(seek) 중에는 방금 고른 큐 시간을 그대로 유지 — 큐를 누를 때 옛 자막이 잠깐 보이지 않게 */
+      if (stage.kind === 'video' && v && v.duration && !v.paused && !v.ended && !v.seeking) stage.capT = v.currentTime;
       else stage.capT = (stage.capT + dt) % dur;
     }
     paintOverlay(false);
@@ -1094,7 +1131,8 @@
     p.lang = lang || 'ko';
     const old = p.cues;
     p.cues = res.cues.map((c, i) => ({
-      id: U.uid(), text: cleanLine(c.text), start: c.start, end: c.end, sfx: i === 0 ? 'impact' : '',
+      id: U.uid(), text: cleanLine(c.text), start: c.start, end: c.end, say: c.say || '',
+      sfx: i === 0 ? 'impact' : '',
       comment: keepComments && old[i] ? old[i].comment : { on: false, text: '', name: '시청자' }
     }));
     if (res.titles) p.meta.titles = res.titles.map(t => cleanLine(t).slice(0, 100));
@@ -1851,6 +1889,28 @@
     paintOverlay(true);
   }
 
+  /* 효과음 <select> 옵션은 한 번만 문자열로 만들어 재사용합니다.
+     (큐 32개 × 104개 옵션 = 3,300개 노드를 매번 새로 만들면 iOS에서 눈에 띄게 느렸습니다.)
+     큐를 닫아 두었을 때는 현재 효과음 한 줄만 두고, ⚙를 열 때 전체 목록을 채립니다. */
+  let SFX_OPT_CACHE = null;
+  function sfxOptionsHTML() {
+    if (SFX_OPT_CACHE) return SFX_OPT_CACHE;
+    const builtin = RS.sfxList.map(s => `<option value="${s.id}">${U.esc(s.name)}</option>`).join('');
+    const groups = RS.sfxCats.filter(cat => cat.id !== 'all').map(cat => {
+      const opts = RS.sfxPack.items.filter(it => it.c === cat.id);
+      if (!opts.length) return '';
+      return `<optgroup label="${U.esc(cat.name)}">` + opts.map(it => `<option value="${it.id}">${U.esc(it.n)}${it.en ? ' · ' + U.esc(it.en) : ''}</option>`).join('') + `</optgroup>`;
+    }).join('');
+    SFX_OPT_CACHE = '<option value="">효과음 없음</option><optgroup label="기본 (합성)">' + builtin + '</optgroup>' + groups;
+    return SFX_OPT_CACHE;
+  }
+  function fillSfxSelect(sel, cue) {
+    if (!sel || sel.dataset.full === '1') return;
+    sel.innerHTML = sfxOptionsHTML();
+    sel.value = cue.sfx || '';
+    sel.dataset.full = '1';
+  }
+
   function renderCues() {
     const p = S.project;
     const list = el('cueList');
@@ -1878,17 +1938,7 @@
             <span class="hint cue-dur">${(c.end - c.start).toFixed(1)}초</span>
           </div>
           <div class="cue-tools">
-            <select class="mini cue-sfx" aria-label="효과음">
-              <option value="">효과음 없음</option>
-              <optgroup label="기본 (합성)">
-                ${RS.sfxList.map(s => `<option value="${s.id}"${c.sfx === s.id ? ' selected' : ''}>${U.esc(s.name)}</option>`).join('')}
-              </optgroup>
-              ${RS.sfxCats.filter(cat => cat.id !== 'all').map(cat => {
-                const opts = RS.sfxPack.items.filter(it => it.c === cat.id);
-                if (!opts.length) return '';
-                return `<optgroup label="${U.esc(cat.name)}">` + opts.map(it => `<option value="${it.id}"${c.sfx === it.id ? ' selected' : ''}>${U.esc(it.n)}${it.en ? ' · ' + U.esc(it.en) : ''}</option>`).join('') + `</optgroup>`;
-              }).join('')}
-            </select>
+            <select class="mini cue-sfx" aria-label="효과음"${open ? '' : ' data-lazy="1"'}>${open ? sfxOptionsHTML() : '<option value="">효과음 없음</option>'}</select>
             <label class="cmt-toggle"><input type="checkbox" class="cue-cmt-on"${c.comment.on ? ' checked' : ''}> 댓글</label>
             <input class="cmt-text" placeholder="댓글 내용" value="${U.esc(c.comment.text || '')}">
             ${c.sfx ? `<label class="sfx-at" title="효과음이 터지는 시각(초) — 비우면 큐 시작에 맞춥니다">⏱ <input class="cue-sfxat" type="number" step="0.05" min="0" placeholder="자동" value="${c.sfxAt != null ? (+c.sfxAt).toFixed(2) : ''}" aria-label="효과음 시각">s</label>
@@ -1896,6 +1946,7 @@
           </div>
         </div>`;
       list.appendChild(row);
+      if (open) { const sel = row.querySelector('.cue-sfx'); if (sel) fillSfxSelect(sel, c); }
       autoGrow(row.querySelector('.cue-text'));
     });
     renderScrubCues();
@@ -2053,6 +2104,7 @@
     S.player.audioStart = ctx && ctx.state === 'running' ? ctx.currentTime : null;
     S.player.playing = true;
     firedSfx.clear();
+    sfxPrevT = S.player.t - 0.15;
     if (p.bgm.on && p.bgm.id) A.startBgm(p.bgm.id, S.player.t, p.bgm.volume);
     if (p.source.type === 'video' && S.media.video && S.media.video.src) {
       A.bindVideo(S.media.video);
@@ -2086,32 +2138,52 @@
       try { S.media.video.currentTime = Math.max(0, Math.min(t, (S.media.video.duration || 0) - 0.05)); } catch (e) {}
     }
     firedSfx.clear();
+    sfxPrevT = t - 0.15;
     updateTransport(t);
     drawStatic();
     if (was) play();
   }
 
   const firedSfx = new Set();
+  let sfxPrevT = -1;
   /* 큐에 붙은 효과음이 터지는 시각 — sfxAt(초)이 있으면 그 시각, 없으면 큐 시작 */
   function cueSfxTime(c) {
     if (!c) return 0;
     return (c.sfxAt != null && c.sfxAt !== '') ? (+c.sfxAt || 0) : (+c.start || 0);
   }
-  function cueSfxHit(c, t) {
+  /* [prev, t] 사이를 지나가는 순간에 터뜨립니다.
+     (예전에는 큐 끝보다 늦은 sfxAt이 1ms 창에 걸려 거의 놓쳤습니다) */
+  function cueSfxHit(c, t, prev) {
     if (!c || !c.sfx) return false;
     const at = cueSfxTime(c);
-    return t >= at - 0.001 && t < Math.max(at + 0.001, +c.end || at);
+    const from = (prev == null || prev < 0 || prev > t) ? t : prev;
+    return at > from - 0.001 && at <= t + 0.001;
+  }
+  function fireSfx(p, t, prev, fired) {
+    p.cues.forEach(c => {
+      if (!c.sfx || fired.has(c.id)) return;
+      if (cueSfxHit(c, t, prev)) { fired.add(c.id); A.playSfx(c.sfx, 0, sfxVolOf(c)); }
+    });
+  }
+  /* 대사(내레이션·원본 말소리)가 나오는 동안만 BGM을 덕킹 — 미리보기·렌더 공통 */
+  function speechActive(p, t) {
+    if (p.voice.file && A.narrationBuf) {
+      const rate = Math.max(0.5, p.voice.rate || 1);
+      if (t >= 0 && t < (A.narrationBuf.duration || 0) / rate) return true;
+    }
+    if (p.source.type === 'video' && p.orig.on !== false && (p.orig.volume == null ? 1 : p.orig.volume) > 0) {
+      const c = U.cueAt(p, t);
+      if (c && String(c.text || '').trim()) return true;
+    }
+    return false;
   }
   function updateDuckAndTts() {
     const p = S.project;
     if (!S.player.playing) return;
     const t = nowT();
-    const narrating = !!(p.voice.file && A.narrationBuf && t < (A.narrationBuf.duration || 0));
-    A.duck(narrating);
-    p.cues.forEach(c => {
-      if (!c.sfx || firedSfx.has(c.id)) return;
-      if (cueSfxHit(c, t)) { firedSfx.add(c.id); A.playSfx(c.sfx, 0, sfxVolOf(c)); }
-    });
+    A.duck(speechActive(p, t));
+    fireSfx(p, t, sfxPrevT, firedSfx);
+    sfxPrevT = t;
   }
 
   function updatePlayBtns() {
@@ -2144,9 +2216,12 @@
       const ctx = cv.getContext('2d');
       R.draw(ctx, w, H, p, t, { guide: S.ui.guide });
     });
+    needDraw = false; lastDrawnT = t;
   }
 
-  let lastPaint = 0, lastText = 0;
+  let lastPaint = 0, lastText = 0, needDraw = true, lastDrawnT = -1, frameNo = 0;
+  /* 캔버스는 '바뀔 때만' 다시 그립니다 — 정지 상태에서 매 프레임 재렌더하던
+     iOS Safari 메모리·발열·배터리 부담을 줄입니다. */
   function loop() {
     requestAnimationFrame(loop);
     const p = S.project;
@@ -2155,15 +2230,28 @@
     if (S.player.playing && t >= dur) { pause(); S.player.t = dur; }
 
     const now = performance.now();
+    frameNo++;
     if (now - lastPaint > 28) {
       lastPaint = now;
-      [el('stageMain'), el('stageAside')].forEach(cv => {
-        if (!cv || cv.offsetParent === null) return;
-        const W = cv.width || 720;
+      const active = S.player.playing || needDraw || S.ui.guide || Math.abs(t - lastDrawnT) > 0.04;
+      if (active) {
         const ratio = p.ratio || '9:16';
-        const H = cv.height || Math.round(W * (ratio === '16:9' ? 9 / 16 : 16 / 9));
-        try { R.draw(cv.getContext('2d'), W, H, p, t, { guide: S.ui.guide }); } catch (e) { window.__rsErrors.push('draw: ' + e.message); }
-      });
+        const main = el('stageMain');
+        if (main && main.offsetParent !== null) {
+          const W = main.width || 720;
+          const H = main.height || Math.round(W * (ratio === '16:9' ? 9 / 16 : 16 / 9));
+          try { R.draw(main.getContext('2d'), W, H, p, t, { guide: S.ui.guide }); } catch (e) { window.__rsErrors.push('draw: ' + e.message); }
+        }
+        if (S.player.playing || needDraw || frameNo % 3 === 0) {
+          const aside = el('stageAside');
+          if (aside && aside.offsetParent !== null) {
+            const W = aside.width || 540;
+            const H = aside.height || Math.round(W * (ratio === '16:9' ? 9 / 16 : 16 / 9));
+            try { R.draw(aside.getContext('2d'), W, H, p, t, { guide: S.ui.guide }); } catch (e) { window.__rsErrors.push('draw: ' + e.message); }
+          }
+        }
+        needDraw = false; lastDrawnT = t;
+      }
     }
     if (now - lastText > 100) {
       lastText = now;
@@ -2278,59 +2366,27 @@
   /* ── 0오류 자동 점검 ───────────────────────────────── */
   const AUDIT_SAFE_Y = 1400;
   const SUB_FAMILY = '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif';
-  let measureCanvas = null;
-  function textCtx() {
-    if (!measureCanvas) measureCanvas = document.createElement('canvas');
-    return measureCanvas.getContext('2d');
-  }
+  /* 줄바꿈·상자 지오메트리는 RS.fit/RS.geom(공용) — 렌더·미리보기·점검이 같은 값을 씁니다 */
   function wrapLineCount(text, fs, weight, family, maxW) {
-    const ctx = textCtx();
-    ctx.font = weight + ' ' + fs + 'px ' + (family || SUB_FAMILY);
-    const words = U.strip(text).split(/\s+/).filter(Boolean);
-    if (!words.length) return 0;
-    const sp = ctx.measureText(' ').width;
-    let lines = 1, cur = 0;
-    words.forEach(w => {
-      const ww = ctx.measureText(w).width;
-      if (ww > maxW) {
-        const n = Math.max(1, Math.ceil(ww / maxW));
-        if (cur > 0) { lines++; cur = 0; }
-        lines += n - 1; cur = ww - (n - 1) * maxW;
-        return;
-      }
-      if (cur === 0) { cur = ww; return; }
-      if (cur + sp + ww > maxW) { lines++; cur = ww; }
-      else cur += sp + ww;
-    });
-    return lines;
+    return RS.fit.count(text, fs, weight, family, maxW, false);
   }
   function subGeom(p, cue, W, H) {
-    const family = p.sub.font || SUB_FAMILY;
-    const weight = p.sub.weight || 900;
-    const maxW = W * ((RS.safe && RS.safe.subMaxW) || 0.76);
-    let fs = p.sub.fontSize || 62;
-    let lines = wrapLineCount(cue.text, fs, weight, family, maxW);
-    if (lines > 3) { fs = fs * 0.86; lines = wrapLineCount(cue.text, fs, weight, family, maxW); }
-    const lh = fs * 1.24, padY = fs * 0.3;
-    const boxH = Math.min(lines, 3) * lh + padY * 2;
-    const raw = H * (p.sub.pos || 0.78);
-    const cy = (RS.safe && RS.safe.clampY) ? RS.safe.clampY(raw, boxH + fs * 0.4, H) : raw;
-    return { lines, fs, boxH, top: cy - boxH / 2, bottom: cy + boxH / 2, cy, moved: Math.abs(cy - raw) > 1 };
+    const g = RS.geom.sub(p, cue, H);
+    return { lines: g.rawLines, shown: g.lines.length, fs: g.fs, boxH: g.boxH, boxW: g.boxW,
+      top: g.top, bottom: g.bottom, cy: g.cy, moved: g.clamped, overflow: g.overflow };
   }
   function cardGeom(p, cue, W, H) {
-    if (!p.card || !p.card.on || !cue || !cue.comment || !cue.comment.on || !cue.comment.text) return null;
-    const fs = 30, lh = fs * 1.35, av = fs * 2.1, padY = fs * 0.55;
-    const lines = Math.min(3, wrapLineCount(cue.comment.text, fs, 700, SUB_FAMILY, W * ((RS.safe && RS.safe.cardMaxW) || 0.7)));
-    const boxH = Math.max(av, lines * lh) + padY * 2;
-    const raw = H * (p.card.y == null ? 0.6 : p.card.y);
-    const y = (RS.safe && RS.safe.clampTop) ? RS.safe.clampTop(raw, boxH, H) : raw;
-    return { top: y, bottom: y + boxH, boxH, moved: Math.abs(y - raw) > 1 };
+    const g = RS.geom.card(p, cue, H);
+    if (!g) return null;
+    return { top: g.y, bottom: g.y + g.boxH, boxH: g.boxH, moved: g.clamped };
   }
 
   function auditOnce() {
     const p = S.project, items = [];
     const W = 1080, H = p.ratio === '16:9' ? 607.5 : 1920;
     const vertical = p.ratio !== '16:9';
+    /* 영상 속 실제 대사로 만든 대본인지 — 그러면 문어체 검사·빈 구간 걱정은 하지 않습니다 */
+    const dialogue = (p.cues || []).some(c => c && c.say) || !!p.presetKey;
 
     /* ① 하단 유튜브 UI 세이프존 */
     if (!vertical) {
@@ -2373,12 +2429,14 @@
       else items.push({ id: 'hook', ok: true, title: '상단 훅 길이', detail: '훅 2줄이 화면 폭 안에 들어갑니다' });
     }
 
-    /* ④ 음슴체 잔여 */
+    /* ④ 음슴체 잔여 (실제 대사는 말투 그대로가 맞아서 건너뜁니다) */
     const eum = [];
-    p.cues.forEach((c, i) => { if (hasEumSum(c.text)) eum.push((i + 1) + '번 “' + lastToken(c.text) + '”'); });
-    items.push(eum.length
-      ? { id: 'eum', ok: false, title: '내레이션 음슴체', detail: eum.slice(0, 4).join(' · ') + (eum.length > 4 ? ' 외 ' + (eum.length - 4) + '곳' : '') + ' — 구어체가 시청 유지에 유리합니다' }
-      : { id: 'eum', ok: true, title: '내레이션 음슴체', detail: '음슴체(~함·~임)가 없습니다' });
+    if (!dialogue) p.cues.forEach((c, i) => { if (hasEumSum(c.text)) eum.push((i + 1) + '번 “' + lastToken(c.text) + '”'); });
+    items.push(dialogue
+      ? { id: 'eum', ok: true, title: '내레이션 음슴체', detail: '영상 속 실제 대사라 말투를 건드리지 않습니다' }
+      : eum.length
+        ? { id: 'eum', ok: false, title: '내레이션 음슴체', detail: eum.slice(0, 4).join(' · ') + (eum.length > 4 ? ' 외 ' + (eum.length - 4) + '곳' : '') + ' — 구어체가 시청 유지에 유리합니다' }
+        : { id: 'eum', ok: true, title: '내레이션 음슴체', detail: '음슴체(~함·~임)가 없습니다' });
 
     /* ⑤ 큐 시간 겹침·공백 */
     const sorted = p.cues.slice().sort((a, b) => a.start - b.start);
@@ -2392,10 +2450,12 @@
         else if (c.start - prev.end > 0.6) gaps++;
       }
     }
-    const timeBad = overlaps + gaps + bad > 0;
-    items.push(timeBad
-      ? { id: 'time', ok: false, title: '큐 시간 겹침·공백', detail: '겹침 ' + overlaps + '곳 · 빈 구간 ' + gaps + '곳 · 잘못된 시간 ' + bad + '곳' }
-      : { id: 'time', ok: true, title: '큐 시간 겹침·공백', detail: p.cues.length + '개 큐가 ' + U.totalDur(p).toFixed(1) + '초로 매끄럽게 이어집니다' });
+    const timeBad = overlaps + bad > 0 || (!dialogue && gaps > 0);
+    items.push(!timeBad
+      ? { id: 'time', ok: true, title: '큐 시간 겹침·공백', detail: p.cues.length + '개 큐가 ' + U.totalDur(p).toFixed(1) + '초로 매끄럽게 이어집니다' }
+      : dialogue
+        ? { id: 'time', ok: false, title: '큐 시간 겹침·공백', detail: '겹침 ' + overlaps + '곳 · 잘못된 시간 ' + bad + '곳 (빈 구간 ' + gaps + '곳은 영상 속 말이 없는 구간)' }
+        : { id: 'time', ok: false, title: '큐 시간 겹침·공백', detail: '겹침 ' + overlaps + '곳 · 빈 구간 ' + gaps + '곳 · 잘못된 시간 ' + bad + '곳' });
 
     return items;
   }
@@ -2429,9 +2489,10 @@
     const p = S.project, notes = [];
     if (!p.cues.length) { RS.toast('큐가 없습니다', 'err'); return; }
 
-    /* 음슴체 → 구어체 */
+    /* 음슴체 → 구어체 (영상 속 실제 대사 줄은 말투 그대로 남깁니다) */
+    const isDialogue = (p.cues || []).some(c => c && c.say) || !!p.presetKey;
     let eum = 0;
-    p.cues.forEach(c => { if (hasEumSum(c.text)) { c.text = eumConvert(c.text); eum++; } });
+    p.cues.forEach(c => { if (isDialogue || c.say) return; if (hasEumSum(c.text)) { c.text = eumConvert(c.text); eum++; } });
     if (eum) notes.push('음슴체 ' + eum + '곳');
 
     /* 긴 자막을 2줄 이하가 될 때까지 분리 */
@@ -2449,7 +2510,7 @@
         const totalLen = U.strip(c.text).length || 1;
         const fam = p.sub.font || SUB_FAMILY, weight = p.sub.weight || 900;
         let k = Math.max(1, Math.min(words.length - 1, Math.round(words.length / 2)));
-        while (k > 1 && wrapLineCount(words.slice(0, k).join(' '), g.fs, weight, fam, 1080 * 0.84) > 2) k--;
+        while (k > 1 && wrapLineCount(words.slice(0, k).join(' '), g.fs, weight, fam, 1080 * ((RS.safe && RS.safe.subMaxW) || 0.76)) > 2) k--;
         const a = words.slice(0, k).join(' '), b = words.slice(k).join(' ');
         if (!a || !b) break;
         const ratio = Math.max(0.25, Math.min(0.75, U.strip(a).length / totalLen));
@@ -2495,18 +2556,21 @@
     }
     if (p.sub.pos !== beforeSubPos || p.card.y !== beforeCardY) notes.push('세이프존 위로 이동');
 
-    /* 큐 시간 정리 */
+    /* 큐 시간: 실제 대사 싱크는 건드리지 않고, '겹치거나 잘못된 시간'만 최소한으로 밀어냅니다 */
     const sorted = p.cues.slice().sort((a, b) => a.start - b.start);
-    let acc = 0, moved = 0;
-    sorted.forEach(c => {
-      const d = Math.max(0.4, +(c.end - c.start).toFixed(2));
-      if (Math.abs(c.start - acc) > 0.06) moved++;
-      c.start = +acc.toFixed(1);
-      acc = +(acc + d).toFixed(1);
-      c.end = acc;
+    let tfix = 0;
+    sorted.forEach((c, i) => {
+      if (!(c.end > c.start)) { c.end = +(c.start + 0.6).toFixed(1); tfix++; }
+      if (i) {
+        const prev = sorted[i - 1];
+        if (c.start < prev.end - 0.02) {
+          c.start = +prev.end.toFixed(1); tfix++;
+          if (c.end <= c.start + 0.2) c.end = +(c.start + 0.4).toFixed(1);
+        }
+      }
     });
     p.cues = sorted;
-    if (moved) notes.push('시간 정리 ' + moved + '큐');
+    if (tfix) notes.push('겹친 시간 ' + tfix + '곳만 정리');
 
     S.player.t = 0; pause();
     syncProjectToUI(true);
@@ -2569,6 +2633,29 @@
     // 효과음 100종 중 큐에 걸린 것은 렌더 전에 모두 디코딩해 둔다 (첫 소리 력 방지)
     try { await A.ensureSfxReady(p.cues); } catch (e) {}
 
+    /* 원본 영상을 0초로 맞춰 '재생 준비'까지 끝낸 뒤 녹화를 시작합니다.
+       · 예전엔 녹화가 먼저 시작돼 첫 0.1~0.4초 영상이 오디오보다 늦게 붙었습니다.
+       · 2단계 스테이지 영상도 잠시 멈춥니다 (같은 파일 디코더 2개 → iOS Safari 메모리 절약). */
+    const srcVideo = S.media.video;
+    const hasVideo = p.source.type === 'video' && srcVideo && srcVideo.src;
+    const stageV = el('stageVideo');
+    if (stageV) { try { stageV.pause(); } catch (e) {} }
+    if (hasVideo) {
+      A.bindVideo(srcVideo);
+      try { srcVideo.pause(); } catch (e) {}
+      try {
+        srcVideo.currentTime = 0;
+        if (srcVideo.readyState < 2) {
+          await new Promise(res => {
+            let over = false;
+            const done1 = () => { if (over) return; over = true; srcVideo.removeEventListener('canplay', done1); res(); };
+            srcVideo.addEventListener('canplay', done1);
+            setTimeout(done1, 2500);
+          });
+        }
+      } catch (e) {}
+    }
+
     let stream;
     try {
       stream = canvas.captureStream(fps);
@@ -2589,26 +2676,25 @@
     rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
 
     const stopped = new Promise(resolve => { rec.onstop = resolve; });
-    rec.start(500);
 
-    // audio & video start
+    /* 오디오·영상·녹화를 같은 순간에 출발 */
     A.resume();
-    const ctxA = A.ctx;
+    if (hasVideo) { try { await srcVideo.play().catch(() => {}); } catch (e) {} }
     const wallStart = performance.now();
+    try { rec.start(500); } catch (e) {}
     if (p.bgm.on && p.bgm.id) A.startBgm(p.bgm.id, 0, p.bgm.volume);
     if (p.voice.file && A.narrationBuf) A.startNarration(0, p.voice.rate);
-    if (p.source.type === 'video' && S.media.video && S.media.video.src) {
-      A.bindVideo(S.media.video);
-      try { S.media.video.currentTime = 0; await S.media.video.play().catch(() => {}); } catch (e) {}
-    }
     const fired = new Set();
+    let prevT = -0.15;
     let raf = null, done = false;
 
     const tick = () => {
       if (done) return;
       const t = (performance.now() - wallStart) / 1000;
       try { R.draw(ctx, W, H, p, t, { guide: false }); } catch (e) { window.__rsErrors.push('export draw: ' + e.message); }
-      p.cues.forEach(c => { if (c.sfx && !fired.has(c.id) && cueSfxHit(c, t)) { fired.add(c.id); A.playSfx(c.sfx, 0, sfxVolOf(c)); } });
+      A.duck(speechActive(p, t));
+      fireSfx(p, t, prevT, fired);
+      prevT = t;
       const pct = Math.min(99, Math.round((t / dur) * 100));
       el('xProgBar').style.width = pct + '%';
       el('xProgTxt').textContent = pct + '%';
@@ -2620,7 +2706,7 @@
       done = true;
       if (raf) cancelAnimationFrame(raf);
       try { rec.stop(); } catch (e) {}
-      A.stopBgm(); A.stopNarration();
+      A.stopBgm(); A.stopNarration(); A.duck(false);
       if (S.media.video && S.media.video.src) { try { S.media.video.pause(); } catch (e) {} }
       await stopped;
       const actual = (rec.mimeType || mime || 'video/mp4');
@@ -2647,6 +2733,8 @@
       el('xStart').disabled = false; el('xStart').textContent = '영상 렌더';
       S.ui.exporting = false;
       syncUploadFields();
+      /* 렌더 동안 멈춰 둔 2단계 스테이지를 되살립니다 */
+      if (stage.kind === 'video') { const sv = el('stageVideo'); if (sv) { try { const pr = sv.play(); if (pr && pr.catch) pr.catch(() => {}); } catch (e) {} } }
       RS.toast('렌더 완료 · ' + (blob.size / 1048576).toFixed(1) + 'MB', 'ok');
       setTab('preview');
     };
@@ -3459,7 +3547,7 @@
     el('stPresetDesc').textContent = cur ? cur.desc || '' : '';
   }
   function bindSettings() {
-    const restyle = () => { drawStatic(); touch(); };
+    const restyle = () => { drawStatic(); paintOverlay(true); touch(); };
     el('stSubSize').addEventListener('input', e => {
       S.project.sub.fontSize = +e.target.value;
       el('stSubSizeVal').textContent = e.target.value;
@@ -3606,7 +3694,8 @@
     pr.hook.size = p.hook.size;
     pr.sub.font = p.sub.font;
     resizeStage();
-    syncProjectToUI(true);
+    /* 스타일 스와이프는 대본 큐가 그대로라 큐 리스트를 다시 만들지 않습니다(반응 속도) */
+    syncProjectToUI(true, { keepCues: !p.sfx });
     drawStatic();
     renderStyleCards();
     touch();
@@ -3617,8 +3706,9 @@
   }
 
   /* ── sync all UI from project ───────────────────────── */
-  function syncProjectToUI(full) {
+  function syncProjectToUI(full, opts) {
     const p = S.project;
+    const keepCues = !!(opts && opts.keepCues);
     el('projName').value = p.name || '내 첫 쇼츠';
     el('aiTopic').value = p.topic || '';
     el('aiTone').value = el('aiTone').value || 'news';
@@ -3649,8 +3739,7 @@
     syncSourceUI();
     renderBgm();
     renderTitles();
-    renderCues();
-    renderScrubCues();
+    if (!keepCues) { renderCues(); renderScrubCues(); }
     resizeStage();
     updateMetaLine();
     updateMode();
@@ -3699,7 +3788,9 @@
     errors: () => window.__rsErrors.slice(),
     set: () => handoffSetText(),
     overlay: () => ({ cue: (el('ovSub') || {}).innerText || '', hook: (el('ovHook') || {}).innerText || '', cmt: (el('ovCmt') || {}).innerText || '', style: el('styName').innerText, idx: el('styIdx').innerText, kind: stage.kind }),
-    swipe: n => stepStyle(n)
+    swipe: n => stepStyle(n),
+    sfxHit: (c, t, prev) => cueSfxHit(c, t, prev),
+    sfxTime: c => cueSfxTime(c)
   };
 
   // bind discover after DOM ready (buttons exist already)

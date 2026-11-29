@@ -69,8 +69,11 @@
       for (let attempt = 0; attempt < 3; attempt++) {
         const ps = new URLSearchParams(params);
         ps.set('key', ks[i]);
+        /* 응답이 매달리면 화면이 계속 도는 것처럼 보입니다 — 12초에 끊고 대체 경로로 */
+        const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = ctl ? setTimeout(() => ctl.abort(), 12000) : null;
         try {
-          const r = await fetch(API + path + '?' + ps.toString());
+          const r = await fetch(API + path + '?' + ps.toString(), ctl ? { signal: ctl.signal } : undefined);
           if (!r.ok) {
             let reason = '', msg = '';
             try {
@@ -80,7 +83,7 @@
               msg = (e0 && e0.message) || '';
             } catch (e) {}
             /* 429(순간 요청 폭주)는 잠깐 쉬었다 두 번까지만 다시 */
-            if (r.status === 429 && attempt < 2) { await sleep(attempt ? 4000 : 1500); continue; }
+            if (r.status === 429 && attempt < 2) { clearTimeout(timer); await sleep(attempt ? 4000 : 1500); continue; }
             if (r.status === 429) cooldownUntil = Date.now() + 15000;
             const err = new Error('YouTube ' + r.status + (reason ? ' · ' + reason : ''));
             err.status = r.status;
@@ -95,7 +98,12 @@
         } catch (e) {
           lastErr = e;
           if (e && e.tryNext) break;          /* 다음 키로 */
+          /* 일시적인 네트워크 중단(abort 포함)은 한 번만 다시 */
+          const aborted = e && (e.name === 'AbortError' || /abort/i.test(String(e.message || '')));
+          if (aborted && attempt === 0) { clearTimeout(timer); continue; }
           throw e;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
       }
     }
@@ -130,10 +138,16 @@
     { re: /(인도|india)/i, label: '인도', region: 'IN', lang: 'en', q: ['viral funny india'] }
   ];
   const KO_TOPIC = {
-    '고양이': 'cat', '냥': 'cat', '강아지': 'dog', '멍': 'dog', '동물': 'animal', '웃긴': 'funny', '웃음': 'funny',
-    '반전': 'twist', '요리': 'cooking', '음식': 'food', '일상': 'daily life', '사고': 'accident', '축구': 'football',
-    '여행': 'travel', '아기': 'baby', '커플': 'couple', '댄스': 'dance', '노래': 'singing', '힐링': 'healing',
-    '자연': 'nature', '택배': 'delivery', '집': 'home', '차': 'car', '로봇': 'robot', '게임': 'game'
+    '고양이': 'cat', '냥': 'cat', '냥이': 'cat', '강아지': 'dog', '멍': 'dog', '멍멍이': 'dog', '댕댕': 'dog',
+    '동물': 'animal', '애완': 'pet', '웃긴': 'funny', '웃음': 'funny', '개그': 'comedy', '밈': 'meme',
+    '반전': 'twist', '감동': 'emotional', '리액션': 'reaction', '실수': 'fail', '사고': 'accident',
+    '요리': 'cooking', '음식': 'food', '먹방': 'mukbang', '간식': 'snack', '일상': 'daily life',
+    '축구': 'football', '농구': 'basketball', '운동': 'workout', '헬스': 'gym',
+    '여행': 'travel', '아기': 'baby', '아이': 'kid', '커플': 'couple', '댄스': 'dance', '노래': 'singing',
+    '힐링': 'healing', '자연': 'nature', '산': 'mountain', '바다': 'ocean', '비': 'rain', '눈': 'snow',
+    '택배': 'delivery', '집': 'home', '차': 'car', '자동차': 'car', '로봇': 'robot', '게임': 'game',
+    '마술': 'magic', '공원': 'park', '길거리': 'street', '버스': 'bus', '지하철': 'subway', '학교': 'school',
+    '회사': 'office', '직장': 'work', '결혼': 'wedding', '장난': 'prank', '곤충': 'insect', '새': 'bird'
   };
   function strHash(s) {
     let h = 0;
@@ -224,12 +238,18 @@
   }
 
   /* ── 조회 조건 만들기 ────────────────────────────────── */
+  /* publishedAfter를 '시간 단위'로 내림해 같은 조건의 재검색이 캐시를 타게 합니다.
+     (밀리초까지 다르면 캐시 키가 매번 달라져 20분 캐시가 한 번도 안 먹혔습니다) */
+  const HOUR_MS = 3600 * 1000;
+  function sinceISO(days) {
+    return new Date(Math.floor((Date.now() - 1000 * 3600 * 24 * (days || 45)) / HOUR_MS) * HOUR_MS).toISOString();
+  }
   function baseParams(q, v, pageToken) {
     v = v || {};
     const params = {
       part: 'snippet', type: 'video', maxResults: '50',
       order: v.order || (q.sort === 'date' ? 'date' : 'viewCount'),
-      publishedAfter: new Date(Date.now() - 1000 * 3600 * 24 * (v.days || 45)).toISOString()
+      publishedAfter: sinceISO(v.days || 45)
     };
     const query = (v.q || q.q || '').trim();
     if (query) params.q = query;
@@ -274,7 +294,13 @@
   }
   /* 안전 필터 + 최소 조회수 (0건이면 완화) — 정렬은 고른 필터 그대로 */
   function refine(list, q) {
-    const safe = safety().filter(list);
+    /* 같은 영상이 여러 페이지·경로에서 겹쳐 들어오면 한 번만 */
+    const ids = new Set();
+    const uniq = (list || []).filter(v => {
+      if (!v || !v.id || ids.has(v.id)) return false;
+      ids.add(v.id); return true;
+    });
+    const safe = safety().filter(uniq);
     let base = safe.list;
     if (q && q.foreign) {
       const only = base.filter(v => !hangulHeavy(v.title));
@@ -492,25 +518,28 @@
     /* ② 공개 트렌드(키 없이) — 실제 유튜브 영상. 새로고침마다 나라를 바꿔 새 영상을 찾습니다 */
     const REGIONS = ['KR', 'US', 'JP', 'GB'];
     if (typeof T.fbRegion !== 'number') T.fbRegion = Math.max(0, REGIONS.indexOf((q && q.region) || 'KR'));
-    for (let i = 0; i < REGIONS.length; i++) {
-      const region = REGIONS[(T.fbRegion + i) % REGIONS.length];
+    const start = T.fbRegion % REGIONS.length;
+    const order = REGIONS.map((_, i) => REGIONS[(start + i) % REGIONS.length]);
+    /* 나라 4곳을 동시에 찔러 '가장 먼저 온 목록'을 씁니다 — 한 곳이 막혀도 4.5초 안에 끝 */
+    const trends = await Promise.all(order.map(r => pipedTrending(r).then(l => ({ r, l })).catch(() => ({ r, l: [] }))));
+    for (const { r, l } of trends) {
       try {
-        const trend = await pipedTrending(region);
+        const trend = l;
         if (!trend.length) continue;
         const seen = new Set((T.sess && [...T.sess.seen]) || []);
         let list = trend.filter(v => !seen.has(v.id));
         if (!list.length) continue;
         const safe = safety().filter(list);
         noteSafe(list, safe);
-        const r = refine(safe.list, q || {});
-        if (r.list.length) {
-          r.list.forEach(v => { if (T.sess) T.sess.seen.add(v.id); });
-          T.fbRegion = (T.fbRegion + i + 1) % REGIONS.length;   /* 다음엔 다른 나라 */
+        const rr = refine(safe.list, Object.assign({}, q || {}));
+        if (rr.list.length) {
+          rr.list.forEach(v => { if (T.sess) T.sess.seen.add(v.id); });
+          T.fbRegion = (REGIONS.indexOf(r) + 1) % REGIONS.length;   /* 다음엔 다른 나라 */
           T.lastMode = 'public';
           T.lastSource = '공개 트렌드';
           T.lastDemoMeta = null;
-          T.lastRelaxed = r.relaxed;
-          return r.list;
+          T.lastRelaxed = rr.relaxed;
+          return rr.list;
         }
       } catch (e) {}
     }
@@ -538,19 +567,25 @@
     };
   }
   async function pipedTrending(region) {
-    for (const host of PIPED) {
-      try {
-        const ctl = new AbortController();
-        const to = setTimeout(() => ctl.abort(), 6000);
-        const r = await fetch(host + '/trending?region=' + encodeURIComponent(region || 'KR'), { signal: ctl.signal });
-        clearTimeout(to);
-        if (!r.ok) continue;
-        const j = await r.json();
-        const arr = Array.isArray(j) ? j : (j.items || []);
-        const items = arr.map(mapPiped).filter(Boolean);
-        if (items.length) return items;
-      } catch (e) {}
-    }
+    /* 두 인스턴스를 동시에 찔러 보고 먼저 답한 쪽을 씁니다 (예전엔 순차 6초×2).
+       인스턴스 하나가 죽어 있어도 대체 경로가 늦어지지 않습니다. */
+    const one = host => new Promise(resolve => {
+      let settled = false;
+      const finish = v => { if (!settled) { settled = true; resolve(v); } };
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const to = ctl ? setTimeout(() => { try { ctl.abort(); } catch (e) {} finish([]); }, 4500) : setTimeout(() => finish([]), 4500);
+      fetch(host + '/trending?region=' + encodeURIComponent(region || 'KR'), ctl ? { signal: ctl.signal } : undefined)
+        .then(r => (r.ok ? r.json() : null))
+        .then(j => {
+          if (!j) return finish([]);
+          const arr = Array.isArray(j) ? j : (j.items || []);
+          finish(arr.map(mapPiped).filter(Boolean));
+        })
+        .catch(() => finish([]))
+        .finally(() => clearTimeout(to));
+    });
+    const lists = await Promise.all(PIPED.map(one));
+    for (const l of lists) if (l && l.length) return l;
     return [];
   }
 
@@ -680,7 +715,7 @@
       const params = {
         part: 'snippet', type: 'video', videoDuration: 'short', order: 'viewCount',
         maxResults: '25', regionCode: region,
-        publishedAfter: new Date(Date.now() - 1000 * 3600 * 24 * days).toISOString()
+        publishedAfter: sinceISO(days)
       };
       if (pop.token) params.pageToken = pop.token;
       const pck = 's|' + JSON.stringify(params);
@@ -741,7 +776,8 @@
   T.testKey = async function (key) {
     const k = cleanKey(key) || builtinKey();
     if (!k) throw new Error('키가 없습니다');
-    const url = API + '/search?part=snippet&q=test&maxResults=1&type=video&key=' + encodeURIComponent(k);
+    /* 검색(100유닛) 대신 인기 차트(1유닛)로 확인 — 연결 테스트는 한도와 무관 */
+    const url = API + '/videos?part=id&chart=mostPopular&maxResults=1&regionCode=KR&key=' + encodeURIComponent(k);
     const r = await fetch(url);
     if (!r.ok) {
       let reason = '';

@@ -12,10 +12,16 @@
 
 
   /* ── Gemini 호출 ─────────────────────────────────────── */
+  let goodModel = '';
   async function callGemini(prompt, key, opts) {
     const o = opts || {};
     let lastErr = null;
-    for (const model of MODEL_CANDIDATES) {
+    /* 한 번 성공한 모델을 기억해 두고 그 모델부터 부릅니다 —
+       예전에는 매 호출마다 없는 모델 404를 5~6번씩 왕복했습니다. */
+    const models = goodModel
+      ? [goodModel].concat(MODEL_CANDIDATES.filter(m => m !== goodModel))
+      : MODEL_CANDIDATES;
+    for (const model of models) {
       const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + encodeURIComponent(key);
       try {
         const parts = [];
@@ -39,14 +45,15 @@
           const t = await res.text();
           const err = new Error('Gemini ' + res.status + ' · ' + t.slice(0, 220));
           err.status = res.status;
-          /* 과부하(503)는 다음 모델로 넘어갑니다 */
-          if (res.status === 503) { lastErr = err; continue; }
+          /* 과부하(503)·일시 오류는 다음 모델로 넘어갑니다 */
+          if (res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504) { lastErr = err; continue; }
           throw err;
         }
         const data = await res.json();
         const parts2 = (((data.candidates || [])[0] || {}).content || {}).parts || [];
         const text = parts2.map(p => p.text || '').join('\n').trim();
         if (!text) throw new Error('빈 응답');
+        goodModel = model;
         return text;
       } catch (e) {
         lastErr = e;
@@ -56,13 +63,64 @@
     throw lastErr || new Error('Gemini 호출 실패');
   }
 
+  /* Gemini가 JSON을 살짝 망쳐도(후행 쉼표·곡선 따옴표·토큰 한도로 잘림) 살려냅니다 */
+  function closeJson(t) {
+    let inStr = false, esc = false;
+    const stack = [];
+    for (let i = 0; i < t.length; i++) {
+      const ch = t[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === '{' || ch === '[') stack.push(ch);
+      else if (ch === '}' || ch === ']') stack.pop();
+    }
+    let out = t;
+    if (inStr) out += '"';
+    out = out.replace(/,\s*$/, '').replace(/:[\s]*$/, ':null');
+    out = out.replace(/,\s*([}\]])/g, '$1');
+    for (let i = stack.length - 1; i >= 0; i--) out += stack[i] === '{' ? '}' : ']';
+    return out;
+  }
+  function salvageLines(text) {
+    const out = [];
+    const re = /"s"\s*:\s*(-?[\d.]+)\s*,\s*"e"\s*:\s*(-?[\d.]+)\s*,\s*"say"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"ko"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+    let m;
+    const un = s => { try { return JSON.parse('"' + s + '"'); } catch (e) { return s; } };
+    while ((m = re.exec(String(text || '')))) out.push({ s: +m[1], e: +m[2], say: un(m[3]), ko: un(m[4]) });
+    return out;
+  }
+
   function parseJson(text) {
-    let s = String(text).trim();
-    s = s.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    let s = String(text == null ? '' : text).trim();
+    if (!s) throw new Error('빈 응답');
+    s = s.replace(/^\uFEFF/, '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
     const a = s.indexOf('{'), b = s.lastIndexOf('}');
     if (a >= 0 && b > a) s = s.slice(a, b + 1);
-    return JSON.parse(s);
+    const attempt = t => { try { return JSON.parse(t); } catch (e) { return null; } };
+    let j = attempt(s);
+    if (j) return j;
+    let t = s
+      .replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+      .replace(/,\s*([}\]])/g, '$1');
+    j = attempt(t);
+    if (j) return j;
+    j = attempt(t.replace(/"([^"]*)"/g, m => m.replace(/\n/g, '\\n').replace(/\r/g, '')));
+    if (j) return j;
+    j = attempt(closeJson(t));
+    if (j) return j;
+    j = attempt(closeJson(t.replace(/"([^"]*)"/g, m => m.replace(/\n/g, '\\n').replace(/\r/g, ''))));
+    if (j) return j;
+    const err = new Error('JSON 해석 실패');
+    err.raw = text;
+    throw err;
   }
+  AI.parseJson = parseJson;
 
   const LANG_NAME = { ko: '한국어', en: 'English', ja: '日本語', es: 'Español', vi: 'Tiếng Việt' };
 
@@ -694,18 +752,19 @@ ${JSON.stringify(prev)}
 1. 영상 속 인물이 실제로 말한 대사, 외침, 웃음, 탄식, 리액션만 적는다.
 2. 제3자 상황 해설·나레이션 절대 금지. "이 영상에서는", "~하고 있습니다", "~하는 장면입니다", "놀라운 장면이 펼쳐집니다" 같은 문장은 쓰지 않는다.
 3. 각 줄에 영상 기준 시작 초(s)와 끝 초(e)를 숫자로 적는다. 말이 시작되는 순간과 끝나는 순간 그대로. 0.1초 단위.
-4. 한 줄은 1~3초. 너무 짧게 끊기면 붙이고, 3초를 넘으면 나눈다. 들리지 않는 무음 구간은 건너뛴다.
-5. say에는 들린 원문 그대로(원어), ko에는 한국 사람이 말하듯 자연스러운 구어체 번역. 직역투("그것은 ~이다", "~에 의해") 금지. 이름·숫자는 그대로.
+4. 한 줄은 1~3초. 너무 짧게 끊기면 붙이고, 3초를 넘으면 나눈다. 들리지 않는 무음 구간은 건너뛴다. 앞 줄의 e보다 다음 줄의 s가 작아지면 안 되고, 줄끼리 시간이 겹치면 안 된다.
+5. say에는 들린 원문 그대로(원어), ko에는 한국 사람이 말하듯 자연스러운 구어체 번역. 직역투("그것은 ~이다", "~에 의해") 금지. 이름·숫자는 그대로. 원어가 한국어면 say에 들린 말 그대로, ko에는 맞춤법만 다듬어 같은 말을 넣는다.
 6. 웃음·비명·한숨 같은 소리는 괄호로 표시한다: (웃음), (비명), (한숨).
 6-1. 말소리가 전혀 없는 영상(음악·동물·풍경)이면 화면에서 실제로 보이는 것만 사실로 4~6줄 적는다. "이 영상에서는", "~하고 있습니다" 같은 해설체 대신 짧은 사실 문장(~해요/~습니다)으로. 추측·과장 금지. 이때 한 줄은 2~4초.
 6-2. 말소리가 조금이라도 있으면 6-1은 쓰지 않고 말소리만 적는다.
 7. 영상 앞부분 1.5초 안에 들리는 가장 센 말은 hook1에, 바로 이어지는 말은 hook2에 넣는다. 각 18자 이내.
 8. title_ko는 영상 내용을 살린 자연스러운 한국어 제목(40자 이내). lang은 원어 코드(en/ja/zh/es/ko 등).
 9. numbers·핵심 단어 앞에 # 를 붙인다 (예: #3개, #5초).
-${retry ? '10. 지난번보다 더 꼼꼼하게 다시 듣고, 시간이 밀리지 않게 초를 새로 맞춰라.' : ''}
+10. 같은 말이 반복되면 한 번만 적고, 영상 흐름을 놓지 않도록 중요한 말을 먼저 고른다(최대 18줄).
+${retry ? '11. 지난번보다 더 꼼꼼하게 다시 듣고, 시간이 밀리지 않게 초를 새로 맞춰라.' : ''}
 
 반드시 아래 JSON만 출력:
-{"title_ko":"","lang":"en","hook1":"","hook2":"","lines":[{"s":0.0,"e":1.8,"say":"","ko":""}],"titles":["","",""],"desc":"","tags":""}`;
+{"title_ko":"","lang":"en","duration":0,"hook1":"","hook2":"","lines":[{"s":0.0,"e":1.8,"say":"","ko":""}],"titles":["","",""],"desc":"","tags":""}`;
 
   /* 대사 줄을 1~3초 큐로 합칩니다 (겹치거나 비는 시간 없이) */
   function toCues(lines, duration) {
@@ -735,10 +794,15 @@ ${retry ? '10. 지난번보다 더 꼼꼼하게 다시 듣고, 시간이 밀리�
       end: dur ? Math.min(c.e, Math.max(c.s + 0.4, dur)) : c.e,
       say: c.say
     }));
-    /* 시작이 같거나 끝이 시작보다 짧은 큐 정리 */
+    /* 시작이 같거나 끝이 시작보다 짧은 큐 정리 + 겹침 제거 */
     for (let i = 0; i < cues.length; i++) {
       if (cues[i].end - cues[i].start < 0.3) cues[i].end = +(cues[i].start + 0.6).toFixed(1);
       if (i && cues[i].start < cues[i - 1].start) cues[i].start = cues[i - 1].start;
+    }
+    for (let i = 0; i < cues.length - 1; i++) {
+      if (cues[i].end > cues[i + 1].start - 0.02) {
+        cues[i].end = +Math.max(cues[i].start + 0.3, cues[i + 1].start).toFixed(1);
+      }
     }
     return cues;
   }
@@ -757,7 +821,15 @@ ${retry ? '10. 지난번보다 더 꼼꼼하게 다시 듣고, 시간이 밀리�
       temperature: retry ? 0.55 : 0.2,
       maxOutputTokens: 8192
     });
-    const j = parseJson(text);
+    const j = (() => {
+      try { return parseJson(text); }
+      catch (e) {
+        /* JSON이 잘렸어도 's/e/say/ko' 줄들은 정규식으로 건져냅니다 */
+        const lines = salvageLines(text);
+        if (!lines.length) throw e;
+        return { lines };
+      }
+    })();
     const lines = Array.isArray(j.lines) ? j.lines : [];
     const duration = +(j.duration || 0) || (+it.len || 0);
     const cues = toCues(lines, duration);

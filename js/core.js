@@ -287,7 +287,145 @@
     }
   };
 
+  /* ── 텍스트 레이아웃 · 자막/카드 지오메트리 (공용) ──────────
+     미리보기 HTML 레이어(paintOverlay) · MP4 캔버스 렌더(render.js) ·
+     0오류 점검(subGeom/cardGeom)이 **같은 함수·같은 값**을 쓰도록 한 곳에 모았습니다.
+     1080×1920(또는 1080×607.5) 좌표계로 계산하고, 미리보기는 여기에 k(=화면높이/1920)만 곱합니다. */
+  const FIT_FAM = '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif';
+  let fitCtx = null;
+  function fitContext() {
+    if (!fitCtx) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 8;
+      fitCtx = c.getContext('2d');
+    }
+    return fitCtx;
+  }
+  const FIT = RS.fit = {
+    font(fs, weight, family) { return (weight || 900) + ' ' + Math.round(fs) + 'px ' + (family || FIT_FAM); },
+    /* 강조 세그먼트(rich) → 단어 토큰 (공백은 앞 단어의 space 플래그로) */
+    words(segs) {
+      const out = [];
+      (segs || []).forEach(s => {
+        String(s.t == null ? '' : s.t).split(/(\s+)/).forEach(p => {
+          if (!p) return;
+          if (/^\s+$/.test(p)) { if (out.length) out[out.length - 1].space = true; return; }
+          out.push({ text: p, em: !!s.em, ul: !!s.ul, num: !!s.num });
+        });
+      });
+      return out;
+    },
+    /* 줄바꿈 계산 — 캔버스 렌더와 100% 같은 규칙(공백 폭 기준 단어 단위, 한 단어가 넘치면 글자 단위) */
+    layout(segs, fs, weight, family, maxW) {
+      const ctx = fitContext();
+      ctx.font = FIT.font(fs, weight, family);
+      const spaceW = ctx.measureText(' ').width;
+      const lines = [];
+      let cur = { items: [], w: 0 };
+      const flush = () => { if (cur.items.length) { lines.push(cur); cur = { items: [], w: 0 }; } };
+      FIT.words(segs).forEach(w => {
+        const ww = ctx.measureText(w.text).width;
+        if (ww > maxW) {
+          flush();
+          let chunk = '', cw = 0;
+          for (const ch of w.text) {
+            const c2 = ctx.measureText(ch).width;
+            if (cw + c2 > maxW) { lines.push({ items: [{ text: chunk, em: w.em, ul: w.ul, num: w.num }], w: cw }); chunk = ''; cw = 0; }
+            chunk += ch; cw += c2;
+          }
+          if (chunk) cur = { items: [{ text: chunk, em: w.em, ul: w.ul, num: w.num }], w: cw };
+          return;
+        }
+        const add = (cur.items.length ? spaceW : 0) + ww;
+        if (cur.w + add > maxW) flush();
+        cur.items.push({ text: w.text, em: w.em, ul: w.ul, num: w.num });
+        cur.w += (cur.items.length > 1 ? spaceW : 0) + ww;
+      });
+      flush();
+      return { lines, spaceW };
+    },
+    /* 점검용: 줄 수만 */
+    count(text, fs, weight, family, maxW, autoNumber) {
+      return FIT.layout(U.rich(text, autoNumber), fs, weight, family, maxW).lines.length;
+    },
+    /* 토큰 줄 → HTML (미리보기 레이어가 렌더와 같은 줄바꿈을 쓰도록) */
+    html(lines, accent, esc) {
+      const col = accent || '#FFD93D';
+      return (lines || []).map(line => line.items.map(it => {
+        const t = (esc || (s => String(s)))(it.text);
+        return it.em ? ('<b style="color:' + col + (it.ul ? ';text-decoration:underline' : '') + '">' + t + '</b>') : t;
+      }).join(' ')).join('<br>');
+    }
+  };
+
+  const GEO_H = ratio => (ratio === '16:9' ? 607.5 : 1920);
+  RS.GEO_H = GEO_H;
+  /* 자막 상자 지오메트리 (1080 폭 고정 · H는 1920 또는 607.5) */
+  const GEOM = RS.geom = {
+    sub(p, cue, H) {
+      H = H || GEO_H(p.ratio);
+      const sub = p.sub || {};
+      const weight = sub.weight || 900;
+      const family = sub.font || FIT_FAM;
+      const SF = RS.safe || { subMaxW: 0.76, clampY: y => y };
+      const maxW = 1080 * (SF.subMaxW || 0.76);
+      let fs = Math.round(sub.fontSize || 62);
+      let lay = FIT.layout(U.rich(cue ? cue.text : '', sub.autoNumber), fs, weight, family, maxW);
+      if (lay.lines.length > 3) {
+        fs = Math.round(fs * 0.86);
+        lay = FIT.layout(U.rich(cue ? cue.text : '', sub.autoNumber), fs, weight, family, maxW);
+      }
+      const raw = lay.lines.length;
+      const lines = lay.lines.slice(0, 3);
+      const lh = fs * 1.24, padX = fs * 0.42, padY = fs * 0.30;
+      const boxW = lines.length ? Math.max(...lines.map(l => l.w)) + padX * 2 : 0;
+      const boxH = lines.length * lh + padY * 2;
+      const rawCy = H * (sub.pos || 0.78);
+      const cy = SF.clampY ? SF.clampY(rawCy, boxH + fs * 0.4, H) : rawCy;
+      return { fs, weight, family, lh, padX, padY, boxW, boxH, cy, top: cy - boxH / 2, bottom: cy + boxH / 2,
+        maxW, lines, rawLines: raw, overflow: raw > 3, spaceW: lay.spaceW, clamped: Math.abs(cy - rawCy) > 0.5 };
+    },
+    card(p, cue, H) {
+      H = H || GEO_H(p.ratio);
+      const cd = p.card || {};
+      if (!cd.on || !cue || !cue.comment || !cue.comment.on || !String(cue.comment.text || '').trim()) return null;
+      const SF = RS.safe || { cardMaxW: 0.70, cardRight: 0.88, clampTop: y => y };
+      const fs = 30 * (cd.scale || 1);
+      const family = FIT_FAM;
+      const maxW = 1080 * (SF.cardMaxW || 0.70);
+      const lay = FIT.layout(U.rich(cue.comment.text, false), fs, 700, family, maxW);
+      const lines = lay.lines.slice(0, 3);
+      const lh = fs * 1.35, av = fs * 2.1, padX = fs * 0.62, padY = fs * 0.55;
+      const name = cue.comment.name || cd.name || '시청자';
+      const boxW = Math.min(1080 * ((SF.cardMaxW || 0.70) + 0.08), Math.max(...lines.map(l => l.w)) + av + padX * 2.4);
+      const boxH = Math.max(av, lines.length * lh) + padY * 2;
+      const rawX = 1080 * (cd.x == null ? 0.06 : cd.x);
+      const x = Math.min(rawX, 1080 * (SF.cardRight || 0.88) - boxW);
+      const rawY = H * (cd.y == null ? 0.60 : cd.y);
+      const y = SF.clampTop ? SF.clampTop(rawY, boxH + 24, H) : rawY;
+      return { fs, family, lh, av, padX, padY, boxW, boxH, x, y, name, lines, spaceW: lay.spaceW,
+        rawLines: lay.lines.length, clamped: Math.abs(y - rawY) > 0.5 };
+    }
+  };
+
   RS.presetById = id => P.find(p => p.id === id) || P[0];
+  /* 색감 프리셋 → CSS 필터 문자열 (미리보기 영상과 MP4 캔버스가 같은 문자열을 씁니다) */
+  RS.gradeCss = function (p) {
+    const g = (p && p.grade) || 'none';
+    return {
+      none: '',
+      vivid: 'contrast(1.14) saturate(1.26)',
+      cine: 'contrast(1.1) saturate(.92) brightness(.95) sepia(.06)',
+      warm: 'sepia(.16) saturate(1.1) brightness(1.06)',
+      cool: 'hue-rotate(8deg) saturate(1.04) brightness(.98)',
+      mono: 'grayscale(1) contrast(1.08)'
+    }[g] || '';
+  };
+  RS.videoFilter = function (p) {
+    const b = 1 + ((p && p.bright) || 0) / 100, c = 1 + ((p && p.contrast) || 0) / 100, s = 1 + ((p && p.sat) || 0) / 100;
+    const g = RS.gradeCss(p);
+    return 'brightness(' + b.toFixed(3) + ') contrast(' + c.toFixed(3) + ') saturate(' + s.toFixed(3) + ')' + (g ? ' ' + g : '');
+  };
   RS.hookStyles = { band: '상단 검은 띠', card: '흰 라운드 카드', pill: '뱃지 알약 띠', plain: '민무늬 큰 글씨' };
 
   /* ── 옛 프리셋 id → 새 스타일 id (저장된 프로젝트·프리셋 이관) ── */

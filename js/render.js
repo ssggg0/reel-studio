@@ -238,49 +238,13 @@
   };
 
   /* ── text helpers ───────────────────────────────────── */
-  function fontOf(size, weight, family) { return weight + ' ' + Math.round(size) + 'px ' + (family || '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif'); }
+  function fontOf(size, weight, family) { return RS.fit.font(size, weight, family); }
 
-  function richWords(segs) {
-    const out = [];
-    segs.forEach(s => {
-      const parts = String(s.t).split(/(\s+)/);
-      parts.forEach(p => {
-        if (!p) return;
-        if (/^\s+$/.test(p)) { if (out.length) out[out.length - 1].spaceAfter = true; return; }
-        out.push({ text: p, em: s.em, ul: s.ul, num: s.num, spaceAfter: false });
-      });
-    });
-    return out;
-  }
+  function richWords(segs) { return RS.fit.words(segs); }
 
+  /* 줄바꿈은 RS.fit(공용)이 담당합니다 — 2단계 미리보기 HTML과 완전히 같은 규칙 */
   function layoutLines(ctx, segs, maxW, size, weight, family) {
-    ctx.font = fontOf(size, weight, family);
-    const words = richWords(segs);
-    const spaceW = ctx.measureText(' ').width;
-    const lines = [];
-    let cur = { items: [], w: 0 };
-    const flush = () => { if (cur.items.length) { lines.push(cur); cur = { items: [], w: 0 }; } };
-    words.forEach(w => {
-      const ww = ctx.measureText(w.text).width;
-      if (ww > maxW) { // hard break long token
-        flush();
-        let chunk = '', cw = 0;
-        for (const ch of w.text) {
-          const cwid = ctx.measureText(ch).width;
-          if (cw + cwid > maxW) { lines.push({ items: [{ text: chunk, em: w.em, ul: w.ul, num: w.num }], w: cw }); chunk = ''; cw = 0; }
-          chunk += ch; cw += cwid;
-        }
-        if (chunk) { cur = { items: [{ text: chunk, em: w.em, ul: w.ul, num: w.num }], w: cw }; }
-        return;
-      }
-      const add = (cur.items.length ? spaceW : 0) + ww;
-      if (cur.w + add > maxW) flush();
-      cur.items.push({ text: w.text, em: w.em, ul: w.ul, num: w.num });
-      cur.w += (cur.items.length > 1 ? spaceW : 0) + ww;
-      cur._space = spaceW;
-    });
-    flush();
-    return lines;
+    return RS.fit.layout(segs, size, weight, family, maxW).lines;
   }
 
   function drawRichLine(ctx, line, x, y, size, weight, family, color, accent, spaceW, stroke) {
@@ -323,132 +287,106 @@
     const size = (hk.size || 54) * k;
     const family = hk.font || '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif';
     const maxW = W * 0.86;
-    const lines = [];
-    const l1 = layoutLines(ctx, U.rich(hk.line1, false), maxW, size, 900, family)[0];
-    if (l1) lines.push(l1);
-    if (hk.line2) layoutLines(ctx, U.rich(hk.line2, false), maxW, size, 900, family).slice(0, 2).forEach(l => lines.push(l));
-    if (!lines.length) return;
-
-    const lh = size * (hk.lh || 1.26);
-    const textH = lines.length * lh;
+    const rate = hk.lh || 1.26;
+    const size2 = size * 0.9;
+    /* 2줄은 0.9배 크기로 따로 줄바꿈합니다 — 미리보기 레이어(l2 font-size 90%)와 같은 규칙 */
+    const r1 = layoutLines(ctx, U.rich(hk.line1, false), maxW, size, 900, family).slice(0, 2)
+      .map(l => ({ l, size, lh: size * rate, col: 1 }));
+    const r2 = hk.line2
+      ? layoutLines(ctx, U.rich(hk.line2, false), maxW, size2, 900, family).slice(0, 2)
+        .map(l => ({ l, size: size2, lh: size2 * rate, col: 2 }))
+      : [];
+    const rows = r1.concat(r2);
+    if (!rows.length) return;
+    const textH = rows.reduce((a, r) => a + r.lh, 0);
     const style = hk.style || 'band';
+
+    const drawRows = (startY, alignCenter, xLeft) => {
+      let y = startY;
+      rows.forEach(r => {
+        const ly = y + r.lh / 2;
+        ctx.font = fontOf(r.size, 900, family);
+        const sp = ctx.measureText(' ').width;
+        const color = r.col === 1 ? (hk.color || '#fff') : (hk.accent || '#fff');
+        if (alignCenter) drawRichLine(ctx, r.l, (W - r.l.w) / 2, ly, r.size, 900, family, color, hk.accent || '#fff', sp);
+        else drawRichLine(ctx, r.l, xLeft, ly, r.size, 900, family, color, hk.accent || '#fff', sp);
+        y += r.lh;
+      });
+    };
 
     if (style === 'band') {
       const padH = (hk.pad == null ? 0.028 : hk.pad) * H;
       const bandH = Math.max(H * 0.081, textH + padH);
       ctx.fillStyle = hk.bg || '#000';
       ctx.fillRect(0, 0, W, bandH);
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      const startY = bandH / 2 - textH / 2 + lh / 2;
-      lines.forEach((l, i) => {
-        const y = startY + i * lh;
-        let cx = (W - l.w) / 2;
-        ctx.font = fontOf(size * (i === 0 ? 1 : 0.9), 900, family);
-        const sp = ctx.measureText(' ').width;
-        l.items.forEach((it, j) => {
-          if (j > 0) cx += sp;
-          ctx.fillStyle = i === 0 ? (hk.color || '#fff') : (hk.accent || '#fff');
-          ctx.fillText(it.text, cx, y);
-          cx += ctx.measureText(it.text).width;
-        });
-      });
-      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.textBaseline = 'middle';
+      drawRows(bandH / 2 - textH / 2, true, 0);
+      ctx.textBaseline = 'alphabetic';
       return;
     }
 
+    const boxW = Math.max(...rows.map(r => r.l.w));
     if (style === 'pill') {
       const padX = W * 0.05, padY = H * 0.014;
       const stripe = Math.max(9, W * 0.017);
-      const boxW = Math.min(W * 0.9, Math.max(...lines.map(l => l.w)) + padX * 2 + stripe);
-      const boxH = textH + padY * 2;
-      const x = (W - boxW) / 2, y = H * 0.048;
-      const rad = Math.min(boxH / 2, 34 * k);
+      const w2 = Math.min(W * 0.9, boxW + padX * 2 + stripe);
+      const h2 = textH + padY * 2;
+      const x = (W - w2) / 2, y = H * 0.048;
+      const rad = Math.min(h2 / 2, 34 * k);
       ctx.save();
       ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 26 * k; ctx.shadowOffsetY = 8 * k;
       ctx.fillStyle = hk.bg || '#101B36';
-      roundRect(ctx, x, y, boxW, boxH, rad); ctx.fill();
+      roundRect(ctx, x, y, w2, h2, rad); ctx.fill();
       ctx.restore();
       ctx.save();
-      roundRect(ctx, x, y, boxW, boxH, rad); ctx.clip();
+      roundRect(ctx, x, y, w2, h2, rad); ctx.clip();
       ctx.fillStyle = hk.accent || '#FF4B3E';
-      ctx.fillRect(x, y, stripe, boxH);
+      ctx.fillRect(x, y, stripe, h2);
       ctx.restore();
-      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      ctx.font = fontOf(size, 900, family);
-      const sp = ctx.measureText(' ').width;
-      lines.forEach((l, i) => {
-        const ly = y + padY + lh / 2 + i * lh;
-        drawRichLine(ctx, l, x + stripe + padX * 0.55, ly, size * (i === 0 ? 1 : 0.92), 900, family, hk.color || '#fff', hk.accent || '#FF6B5E', sp);
-      });
+      ctx.textBaseline = 'middle';
+      drawRows(y + padY, false, x + stripe + padX * 0.55);
       ctx.textBaseline = 'alphabetic';
       return;
     }
 
     if (style === 'card') {
       const padX = W * 0.038, padY = H * 0.014;
-      const boxW = Math.min(maxW + padX * 2, Math.max(...lines.map(l => l.w)) + padX * 2);
-      const boxH = textH + padY * 2;
-      const x = (W - boxW) / 2, y = H * 0.052;
+      const w2 = Math.min(maxW + padX * 2, boxW + padX * 2);
+      const h2 = textH + padY * 2;
+      const x = (W - w2) / 2, y = H * 0.052;
       ctx.save();
       ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 6;
       ctx.fillStyle = hk.bg || '#fff';
-      roundRect(ctx, x, y, boxW, boxH, 26 * k); ctx.fill();
+      roundRect(ctx, x, y, w2, h2, 26 * k); ctx.fill();
       ctx.restore();
-      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-      const sp = (ctx.font = fontOf(size, 900, family), ctx.measureText(' ').width);
-      lines.forEach((l, i) => {
-        const ly = y + padY + lh / 2 + i * lh;
-        drawRichLine(ctx, l, x + padX, ly, size, 900, family, hk.color || '#0A0A0A', hk.accent || '#0A0A0A', sp);
-      });
+      ctx.textBaseline = 'middle';
+      drawRows(y + padY, false, x + padX);
       ctx.textBaseline = 'alphabetic';
       return;
     }
 
-    // plain
-    const y0 = H * (hk.band ? hk.band * 0.5 : 0.075);
+    // plain — 강조색(#·[[..]])까지 그대로 그립니다 (미리보기와 동일)
+    const center = H * (hk.band ? hk.band * 0.5 : 0.075);
     ctx.save();
     ctx.shadowColor = 'rgba(0,0,0,.78)'; ctx.shadowBlur = 22; ctx.shadowOffsetY = 4;
-    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.font = fontOf(size, 900, family);
-    const sp = ctx.measureText(' ').width;
-    lines.forEach((l, i) => {
-      const ly = y0 + (i - (lines.length - 1) / 2) * lh + lh / 2;
-      const lx = (W - l.w) / 2;
-      ctx.fillStyle = i === 0 ? (hk.color || '#fff') : (hk.accent || '#D8FF3E');
-      ctx.fillText(l.items.map(x => x.text).join(' '), lx, ly + 2);
-      if (i === lines.length - 1) {
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = hk.accent || '#D8FF3E';
-        ctx.fillRect((W - Math.min(l.w * 0.5, W * 0.3)) / 2, ly + size * 0.66, Math.min(l.w * 0.5, W * 0.3), Math.max(4, size * 0.075));
-      }
-    });
+    ctx.textBaseline = 'middle';
+    drawRows(Math.max(0, center - textH / 2), true, 0);
+    // 마지막 줄 밑줄 포인트
+    const last = rows[rows.length - 1];
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = hk.accent || '#D8FF3E';
+    const bw = Math.min(last.l.w * 0.5, W * 0.3);
+    ctx.fillRect((W - bw) / 2, center + textH / 2 + size * 0.12, bw, Math.max(4, size * 0.075));
     ctx.restore();
     ctx.textBaseline = 'alphabetic';
   }
 
   /* ── subtitle ───────────────────────────────────────── */
-  function drawSub(ctx, W, H, p, cue, t, k) {
+  function drawSub(ctx, W, H, p, cue, t) {
     if (!p.sub || p.sub.on === false || !cue) return;
-    const size = (p.sub.fontSize || 62) * k;
-    const family = p.sub.font || '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif';
-    const weight = p.sub.weight || 900;
-    const SF = RS.safe || { subMaxW: 0.76 };
-    const maxW = W * SF.subMaxW;
-    let fs = size;
-    let lines = layoutLines(ctx, U.rich(cue.text, p.sub.autoNumber), maxW, size, weight, family);
-    if (lines.length > 3) {
-      fs = size * 0.86;
-      lines = layoutLines(ctx, U.rich(cue.text, p.sub.autoNumber), maxW, fs, weight, family);
-      if (lines.length > 3) lines = lines.slice(0, 3);
-    }
-    const lh = fs * 1.24;
-    const padX = fs * 0.42, padY = fs * 0.30;
-    const boxW = Math.max(...lines.map(l => l.w)) + padX * 2;
-    const boxH = lines.length * lh + padY * 2;
-    const cx = W / 2;
-    /* 유튜브 UI 세이프존: 하단 제목·채널 영역과 겹치지 않게 위로 올립니다 */
-    const rawCy = H * (p.sub.pos || 0.78);
-    const cy = (RS.safe && RS.safe.clampY) ? RS.safe.clampY(rawCy, boxH + fs * 0.4, H) : rawCy;
+    /* 지오메트리는 RS.geom(공용) — 2단계 미리보기 레이어와 같은 상자·같은 줄바꿈 */
+    const g = RS.geom.sub(p, cue, H);
+    if (!g.lines.length) return;
 
     // intro animation
     const playing = !!(RS.state && RS.state.player && RS.state.player.playing);
@@ -456,33 +394,29 @@
     const ease = 1 - Math.pow(1 - into, 3);
     ctx.save();
     ctx.globalAlpha = 0.15 + 0.85 * ease;
-    const yy = cy + (1 - ease) * fs * 0.35;
+    const yy = g.cy + (1 - ease) * g.fs * 0.35;
+    const cx = W / 2;
 
-    const stroke = (!p.sub.box && p.sub.stroke) ? p.sub.stroke * k : 0;
+    const stroke = (!p.sub.box && p.sub.stroke) ? p.sub.stroke : 0;
     if (p.sub.box) {
       ctx.fillStyle = p.sub.boxColor || 'rgba(0,0,0,.7)';
-      roundRect(ctx, cx - boxW / 2, yy - boxH / 2, boxW, boxH, p.sub.radius || 0);
+      roundRect(ctx, cx - g.boxW / 2, yy - g.boxH / 2, g.boxW, g.boxH, p.sub.radius || 0);
       ctx.fill();
     }
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.font = fontOf(fs, weight, family);
+    ctx.font = fontOf(g.fs, g.weight, g.family);
     const sp = ctx.measureText(' ').width;
-    /* 큐마다 톤 색(accent)을 다르게 줄 수 있습니다 — 커플 UNO v2 대본 이식용 */
     const acc = cue.accent || p.sub.accent || '#D8FF3E';
-    lines.forEach((l, i) => {
-      const ly = yy - boxH / 2 + padY + lh / 2 + i * lh;
-      let lx = cx - l.w / 2;
-      if (!p.sub.box) {
-        if (stroke) {
-          drawRichLine(ctx, l, lx, ly, fs, weight, family, '#FFFFFF', acc, sp, stroke);
-        } else {
-          ctx.save();
-          ctx.shadowColor = 'rgba(0,0,0,.85)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 3;
-          drawRichLine(ctx, l, lx, ly, fs, weight, family, '#FFFFFF', acc, sp);
-          ctx.restore();
-        }
+    g.lines.forEach((l, i) => {
+      const ly = yy - g.boxH / 2 + g.padY + g.lh / 2 + i * g.lh;
+      const lx = cx - l.w / 2;
+      if (!p.sub.box && !stroke) {
+        ctx.save();
+        ctx.shadowColor = 'rgba(0,0,0,.85)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 3;
+        drawRichLine(ctx, l, lx, ly, g.fs, g.weight, g.family, '#FFFFFF', acc, sp);
+        ctx.restore();
       } else {
-        drawRichLine(ctx, l, lx, ly, fs, weight, family, '#FFFFFF', acc, sp);
+        drawRichLine(ctx, l, lx, ly, g.fs, g.weight, g.family, '#FFFFFF', acc, sp, stroke);
       }
     });
     ctx.restore();
@@ -490,56 +424,44 @@
   }
 
   /* ── comment card ───────────────────────────────────── */
-  function drawComment(ctx, W, H, p, cue, t, k) {
-    if (!p.card || !p.card.on || !cue || !cue.comment || !cue.comment.on || !cue.comment.text) return;
+  function drawComment(ctx, W, H, p, cue, t) {
+    const g = RS.geom.card(p, cue, H);
+    if (!g) return;
     const playing = !!(RS.state && RS.state.player && RS.state.player.playing);
     const into = playing ? U.clamp((t - cue.start - 0.1) / 0.22, 0, 1) : 1;
     if (into <= 0) return;
     const ease = 1 - Math.pow(1 - into, 3);
-    const fs = 30 * k * (p.card.scale || 1);
-    const family = '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif';
-    const CF = RS.safe || { cardMaxW: 0.70, cardRight: 0.88 };
-    const maxW = W * CF.cardMaxW;
-    const lines = layoutLines(ctx, U.rich(cue.comment.text, false), maxW, fs, 700, family).slice(0, 3);
-    const lh = fs * 1.35;
-    const av = fs * 2.1;
-    const padX = fs * 0.62, padY = fs * 0.55;
-    const name = cue.comment.name || p.card.name || '시청자';
-    const boxW = Math.min(W * (CF.cardMaxW + 0.08), Math.max(...lines.map(l => l.w)) + av + padX * 2.4);
-    const boxH = Math.max(av, lines.length * lh) + padY * 2;
-    const rawX = W * (p.card.x == null ? 0.06 : p.card.x);
-    const x = Math.min(rawX, W * CF.cardRight - boxW);
-    const rawY = H * (p.card.y == null ? 0.60 : p.card.y) + (1 - ease) * 24 * k;
-    const y = (RS.safe && RS.safe.clampTop) ? RS.safe.clampTop(rawY, boxH + 24 * k, H) : rawY;
+    const x = g.x, y = g.y + (1 - ease) * 24;
 
     ctx.save();
     ctx.globalAlpha = ease;
     ctx.fillStyle = p.card.bg || 'rgba(15,17,22,.88)';
-    roundRect(ctx, x, y, boxW, boxH, p.card.style === 'bubble' ? (p.card.radius || 16) * k : (p.card.radius || 0));
+    roundRect(ctx, x, y, g.boxW, g.boxH, p.card.style === 'bubble' ? (p.card.radius || 16) : (p.card.radius || 0));
     ctx.fill();
 
     // avatar
-    const ax = x + padX * 0.9, ay = y + boxH / 2;
-    const hue = Math.floor(rnd(name.length * 7.3 + name.charCodeAt(0)) * 360);
+    const ax = x + g.padX * 0.9, ay = y + g.boxH / 2;
+    const av = g.av;
+    const hue = Math.floor(rnd(g.name.length * 7.3 + g.name.charCodeAt(0)) * 360);
     ctx.fillStyle = 'hsl(' + hue + ',58%,52%)';
     ctx.beginPath(); ctx.arc(ax + av / 2, ay, av / 2, 0, 7); ctx.fill();
     ctx.fillStyle = '#fff';
-    ctx.font = fontOf(av * 0.44, 800, family);
+    ctx.font = fontOf(av * 0.44, 800, g.family);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(name.slice(0, 1), ax + av / 2, ay + 1);
+    ctx.fillText(g.name.slice(0, 1), ax + av / 2, ay + 1);
 
-    const tx = ax + av + padX * 0.7;
+    const tx = ax + av + g.padX * 0.7;
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-    ctx.font = fontOf(fs * 0.66, 700, family);
+    ctx.font = fontOf(g.fs * 0.66, 700, g.family);
     ctx.fillStyle = 'rgba(255,255,255,.5)';
-    const nameY = y + padY * 0.55 + fs * 0.33;
-    ctx.fillText(name, tx, nameY);
+    const nameY = y + g.padY * 0.55 + g.fs * 0.33;
+    ctx.fillText(g.name, tx, nameY);
 
-    ctx.font = fontOf(fs, 700, family);
+    ctx.font = fontOf(g.fs, 700, g.family);
     const sp = ctx.measureText(' ').width;
-    const startY = nameY + fs * 0.72 + lh * 0.5;
-    lines.forEach((l, i) => {
-      drawRichLine(ctx, l, tx, startY + i * lh, fs, 700, family, '#FFFFFF', p.sub.accent || '#D8FF3E', sp);
+    const startY = nameY + g.fs * 0.72 + g.lh * 0.5;
+    g.lines.forEach((l, i) => {
+      drawRichLine(ctx, l, tx, startY + i * g.lh, g.fs, 700, g.family, '#FFFFFF', p.sub.accent || '#D8FF3E', sp);
     });
     ctx.restore();
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
@@ -611,6 +533,11 @@
   }
 
   /* ── main draw ──────────────────────────────────────── */
+  /* iOS Safari 18+/Chrome은 canvas filter를 지원합니다.
+     지원되면 미리보기(HTML 영상)와 **같은 CSS 필터 문자열**로 색감을 입혀 결과물을 일치시킵니다. */
+  const CAN_FILTER = (() => { try { return 'filter' in document.createElement('canvas').getContext('2d'); } catch (e) { return false; } })();
+  R.canFilter = CAN_FILTER;
+
   R.draw = function (ctx, W, H, p, t, opts) {
     opts = opts || {};
     const ratio = p.ratio || '9:16';
@@ -626,6 +553,7 @@
 
     // 1. source
     const src = p.source || { type: 'sample', sample: 'docu' };
+    let gradedByFilter = false;
     if (src.type === 'video' && RS.state.media.video && RS.state.media.video.videoWidth) {
       const v = RS.state.media.video;
       const vw = v.videoWidth, vh = v.videoHeight;
@@ -634,10 +562,10 @@
       const dx = (W - dw) / 2;
       const dy = (H - dh) * (p.offset == null ? 0.5 : p.offset);
       try {
-        if ('filter' in ctx) ctx.filter = 'brightness(' + (1 + (p.bright || 0) / 100) + ') contrast(' + (1 + (p.contrast || 0) / 100) + ') saturate(' + (1 + (p.sat || 0) / 100) + ')';
+        if (CAN_FILTER) { ctx.filter = RS.videoFilter(p); gradedByFilter = true; }
       } catch (e) {}
       ctx.drawImage(v, dx, dy, dw, dh);
-      try { ctx.filter = 'none'; } catch (e) {}
+      try { if (CAN_FILTER) ctx.filter = 'none'; } catch (e) {}
     } else {
       ctx.save();
       const z = p.zoom || 1;
@@ -647,8 +575,8 @@
       ctx.restore();
     }
 
-    // 2. grade + vignette + grain
-    applyGrade(ctx, W, H, p, t);
+    // 2. grade + vignette + grain  (영상은 같은 필터를 이미 먹였으면 틴트 단계는 건너뜀)
+    if (!gradedByFilter) applyGrade(ctx, W, H, p, t);
     drawVignette(ctx, W, H, p);
     try {
       const gt = grain();

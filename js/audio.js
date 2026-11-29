@@ -24,10 +24,27 @@
     A.sfxBus.connect(A.master);
     A.voiceBus.connect(A.master);
     A.origBus.connect(A.master);
-    A.master.connect(ctx.destination);
-    if (ctx.createMediaStreamDestination) {
-      A.recDest = ctx.createMediaStreamDestination();
-      A.master.connect(A.recDest);
+    /* 마스터 끝단 리미터 — BGM+보이스+효과음+원본이 겹칠 때 클리핑(찢어짐) 방지 */
+    try {
+      const lim = ctx.createDynamicsCompressor();
+      lim.threshold.value = -1.5;
+      lim.knee.value = 0;
+      lim.ratio.value = 20;
+      lim.attack.value = 0.003;
+      lim.release.value = 0.18;
+      A.limiter = lim;
+      A.master.connect(lim);
+      lim.connect(ctx.destination);
+      if (ctx.createMediaStreamDestination) {
+        A.recDest = ctx.createMediaStreamDestination();
+        lim.connect(A.recDest);
+      }
+    } catch (e) {
+      A.master.connect(ctx.destination);
+      if (ctx.createMediaStreamDestination) {
+        A.recDest = ctx.createMediaStreamDestination();
+        A.master.connect(A.recDest);
+      }
     }
     // noise buffer
     const len = Math.floor(ctx.sampleRate * 2);
@@ -393,7 +410,7 @@
     if (!ensure()) return null;
     if (!A.recDest) {
       A.recDest = ctx.createMediaStreamDestination();
-      A.master.connect(A.recDest);
+      (A.limiter || A.master).connect(A.recDest);
     }
     return A.recDest.stream;
   };

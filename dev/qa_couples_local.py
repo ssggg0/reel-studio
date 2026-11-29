@@ -1,11 +1,17 @@
 """QA: 커플 UNO 편집본 프리셋 (?preset=couples_uno) — 모바일 390×844 + 데스크톱.
 사용: python3 dev/qa_couples_local.py <base-url> <tag>
 """
-import json, os, sys
+import functools, json, os, sys, threading
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from playwright.sync_api import sync_playwright
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8765'
+BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8777'
 TAG = sys.argv[2] if len(sys.argv) > 2 else 'local'
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if '127.0.0.1' in BASE:
+    port = int(BASE.rsplit(':', 1)[1].strip('/'))
+    srv = ThreadingHTTPServer(('127.0.0.1', port), functools.partial(SimpleHTTPRequestHandler, directory=ROOT))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
 OUT = '/workspace/downloads/reel_studio_qa'
 os.makedirs(OUT, exist_ok=True)
 

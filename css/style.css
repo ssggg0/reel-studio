@@ -1078,11 +1078,14 @@ details.card[open] > summary{border-bottom:1px solid var(--line)}
 .ov{position:absolute;inset:0;z-index:4;pointer-events:none;overflow:hidden;font-family:var(--font)}
 .ov-hook{position:absolute;z-index:2;font-weight:900;letter-spacing:-.035em;word-break:keep-all}
 .ov-hook .ovh-l{display:block;text-align:inherit}
+.ovh-bar{display:none}
 .ov-sub{
   position:absolute;z-index:3;letter-spacing:-.025em;word-break:keep-all;
   transition:opacity .12s linear;
 }
 .ov-cmt{position:absolute;z-index:4;color:#fff;word-break:keep-all;letter-spacing:-.02em}
+/* 캔버스 렌더와 같은 비네팅 — MP4와 미리보기 톤을 맞춤 */
+.ov-vig{position:absolute;inset:0;z-index:1;pointer-events:none}
 .ovc-av{border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:800;flex:0 0 auto}
 .ovc-body{display:flex;flex-direction:column;min-width:0;gap:2px}
 .ovc-name{color:rgba(255,255,255,.55);font-weight:700;line-height:1.2}
