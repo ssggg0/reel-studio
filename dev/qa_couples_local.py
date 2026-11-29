@@ -64,9 +64,11 @@ with sync_playwright() as pw:
     res['overlay_pin1'] = p.evaluate("""()=>{const s=document.getElementById('ovSub');return {text:s.innerText, html:s.innerHTML.slice(0,220)}}""")
     p.screenshot(path=f'{OUT}/{TAG}_02_cue1_overlay.png')
 
-    # 효과음 4곳이 붙은 큐를 열어 확인
+    # 큐 리스트(32줄)가 보이게 스크롤 + 효과음 4곳이 붙은 큐를 열어 확인
     p.evaluate("()=>{document.querySelector('#cueList .cue[data-id=cu32] .cue-more').click();}")
     p.wait_for_timeout(300)
+    p.evaluate("()=>{document.querySelector('#cueList .cue[data-id=cu32]').scrollIntoView({block:'center'});}")
+    p.wait_for_timeout(400)
     res['cue32_ui'] = p.evaluate("""()=>{const r=document.querySelector('#cueList .cue[data-id=cu32]');
         return {select:r.querySelector('.cue-sfx').value, at:r.querySelector('.cue-sfxat')?r.querySelector('.cue-sfxat').value:null,
                 meta:r.querySelector('.cue-meta').innerText}}""")

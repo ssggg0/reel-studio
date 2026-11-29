@@ -474,7 +474,12 @@
   const stage = { kind: 'none', ytId: '', videoURL: '', capT: 0, last: 0, big: false };
   let lastOverlayKey = '';
 
-  function builtinPresets() { return S.presets.filter(p => p.builtin); }
+  /* 편집본 프리셋(커플 UNO)을 열었을 때만 스타일 레일에 '🎬 커플 UNO v2' 한 칸이 더 보입니다.
+     평소 새 프로젝트에서는 기존 8종 그대로입니다. */
+  function builtinPresets() {
+    const onCouples = !!(S.project && S.project.presetKey === 'couples_uno');
+    return S.presets.filter(p => p.builtin && (p.id !== 'couples-uno-v2' || onCouples));
+  }
   function stageIndex() {
     const list = builtinPresets();
     const i = list.findIndex(p => p.id === S.project.presetId);
@@ -1883,6 +1888,8 @@
     });
     renderScrubCues();
     renderSfxTargets();
+    const mh = el('cueMarkHint');
+    if (mh) mh.hidden = !p.cues.some(c => /\[\[/.test(c.text || ''));
   }
 
   function renderTitles() {
@@ -3635,6 +3642,7 @@
     updateMode();
     syncUploadFields();
     renderStyleCards();
+    renderStyleDots();
     lastOverlayKey = '';
     paintOverlay(true);
     if (full) lastActiveCue = null;
