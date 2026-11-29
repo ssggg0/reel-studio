@@ -3430,6 +3430,8 @@
     el('stHookBg').value = normHex(p.hook.bg, '#0B0D12');
     el('stSubBox').checked = p.sub.box !== false;
     el('stCardOn').checked = !!(p.card && p.card.on);
+    const rb = el('stProjRestore');
+    if (rb) rb.hidden = !RS.store.safeGet(PRESET_BACKUP_KEY);
     renderPresetSelect();
     RS.openModal('settings');
   }
