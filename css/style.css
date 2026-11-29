@@ -424,6 +424,8 @@ details.card[open] > summary{border-bottom:1px solid var(--line)}
 .cue .cmt-toggle{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--mut);font-weight:700}
 .cue .cmt-toggle input{width:16px;height:16px;accent-color:var(--accent)}
 .cue input.cmt-text{flex:1;min-width:130px;padding:6px 9px;font-size:11.5px;border-radius:8px;background:#fff}
+.cue .sfx-at{display:flex;align-items:center;gap:4px;font-size:11px;color:var(--mut);font-weight:700}
+.cue .sfx-at input{width:62px;padding:6px 7px;font-size:11.5px;text-align:center;font-variant-numeric:tabular-nums;border-radius:8px;background:#fff}
 .cue .cue-del{color:var(--mut2);font-size:13px;padding:4px 7px;border-radius:7px}
 .cue .cue-del:hover{color:var(--red);background:var(--red-t)}
 .cue .cue-play{padding:4px 7px;border-radius:7px;color:var(--mut);font-size:12px}
@@ -1184,6 +1186,30 @@ details.card[open] > summary{border-bottom:1px solid var(--line)}
 
 /* ── 초간소화 발굴 (검색 + 필터 3개 + 카드 버튼 2개) ───────── */
 .d-top{display:flex;flex-direction:column;gap:10px;margin:0 0 4px}
+
+/* ── 참외가 만든 편집본 이어하기 배너 ─────────────────── */
+.preset-banner{
+  display:flex;align-items:center;gap:12px;padding:11px 13px;margin:0 0 14px;
+  border:1px solid var(--accent-line);border-radius:16px;
+  background:linear-gradient(180deg,#F5F3FF 0%,#FFFFFF 70%);box-shadow:var(--sh-sm);
+}
+.preset-banner.is-open{border-color:#BBF7D0;background:linear-gradient(180deg,#F0FDF4 0%,#FFFFFF 70%)}
+.pb-badge{
+  flex:0 0 auto;display:grid;place-items:center;width:38px;height:38px;border-radius:12px;
+  background:#fff;border:1px solid var(--line);font-size:19px;line-height:1;
+}
+.pb-txt{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+.pb-txt b{font-size:13.5px;font-weight:800;color:var(--tx);letter-spacing:-.02em}
+.pb-txt span{font-size:11.5px;color:var(--mut);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pb-acts{flex:0 0 auto;display:flex;gap:6px}
+.pb-acts .btn{padding:8px 11px;font-size:12.5px;white-space:nowrap}
+@media (max-width:700px){
+  .preset-banner{gap:10px;padding:10px 11px;border-radius:14px}
+  .pb-badge{width:34px;height:34px;font-size:17px;border-radius:11px}
+  .pb-txt b{font-size:12.5px}
+  .pb-txt span{font-size:10.5px}
+  .pb-acts .btn{padding:8px 9px;font-size:12px}
+}
 .d-search{display:flex;gap:8px;align-items:center}
 .d-search input{
   flex:1;min-width:0;height:52px;border-radius:16px;border:1px solid var(--line2);

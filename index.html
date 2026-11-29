@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Gothic+A1:wght@700;900&family=Inter:wght@500;600;700;800&family=Noto+Sans+KR:wght@400;700;900&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=20261128r">
+<link rel="stylesheet" href="css/style.css?v=20261129a">
 </head>
 <body>
 <div id="app">
@@ -71,6 +71,17 @@
 
     <!-- ① 소재 발굴 -->
     <section class="panel" id="tab-discover" data-panel="discover">
+      <div class="preset-banner" id="presetBanner" hidden>
+        <span class="pb-badge" aria-hidden="true">🎬</span>
+        <div class="pb-txt">
+          <b>참외가 만든 커플 UNO 편집본</b>
+          <span id="pbState">32큐 · 효과음 4곳 · 클린 60.5초</span>
+        </div>
+        <div class="pb-acts">
+          <button class="btn ghost sm" id="pbReset" hidden>↺ 처음 대본</button>
+          <button class="btn primary sm" id="pbOpen">바로 열기</button>
+        </div>
+      </div>
       <div class="d-top">
         <div class="d-search">
           <input id="dKeyword" list="kwList" placeholder="외국, 강아지, 반전, 꿀팁…" value="동물" spellcheck="false" aria-label="검색어">
@@ -569,6 +580,7 @@
           <div class="toolbar">
             <button class="btn ghost sm" id="stProjExport">프로젝트 저장(JSON)</button>
             <label class="btn ghost sm file-btn"><input type="file" id="stProjImport" accept="application/json">불러오기</label>
+            <button class="btn ghost sm" id="stProjRestore" hidden>↩ 커플 UNO 열기 전 작업 되돌리기</button>
             <button class="btn ghost sm danger" id="stReset">전체 초기화</button>
           </div>
           <p class="hint">자동 저장됩니다. 브라우저를 바꾸면 프로젝트 JSON으로 옮기세요.</p>
@@ -630,12 +642,13 @@
 <script src="js/sfx-pack.js?v=20261128d"></script>
 <script src="js/originals-data.js?v=20261128d"></script>
 <script src="js/safe-filter.js?v=20261128h"></script>
-<script src="js/core.js?v=20261128p"></script>
-<script src="js/upload-pro.js?v=20261128h"></script>
+<script src="js/core.js?v=20261129a"></script>
+<script src="js/couples-preset.js?v=20261129a"></script>
+<script src="js/upload-pro.js?v=20261129a"></script>
 <script src="js/audio.js?v=20261128d"></script>
-<script src="js/render.js?v=20261128o"></script>
+<script src="js/render.js?v=20261129a"></script>
 <script src="js/ai.js?v=20261128r"></script>
 <script src="js/tube.js?v=20261128y"></script>
-<script src="js/app.js?v=20261129a"></script>
+<script src="js/app.js?v=20261129b"></script>
 </body>
 </html>

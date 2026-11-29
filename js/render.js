@@ -467,20 +467,22 @@
     ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
     ctx.font = fontOf(fs, weight, family);
     const sp = ctx.measureText(' ').width;
+    /* 큐마다 톤 색(accent)을 다르게 줄 수 있습니다 — 커플 UNO v2 대본 이식용 */
+    const acc = cue.accent || p.sub.accent || '#D8FF3E';
     lines.forEach((l, i) => {
       const ly = yy - boxH / 2 + padY + lh / 2 + i * lh;
       let lx = cx - l.w / 2;
       if (!p.sub.box) {
         if (stroke) {
-          drawRichLine(ctx, l, lx, ly, fs, weight, family, '#FFFFFF', p.sub.accent || '#D8FF3E', sp, stroke);
+          drawRichLine(ctx, l, lx, ly, fs, weight, family, '#FFFFFF', acc, sp, stroke);
         } else {
           ctx.save();
           ctx.shadowColor = 'rgba(0,0,0,.85)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 3;
-          drawRichLine(ctx, l, lx, ly, fs, weight, family, '#FFFFFF', p.sub.accent || '#D8FF3E', sp);
+          drawRichLine(ctx, l, lx, ly, fs, weight, family, '#FFFFFF', acc, sp);
           ctx.restore();
         }
       } else {
-        drawRichLine(ctx, l, lx, ly, fs, weight, family, '#FFFFFF', p.sub.accent || '#D8FF3E', sp);
+        drawRichLine(ctx, l, lx, ly, fs, weight, family, '#FFFFFF', acc, sp);
       }
     });
     ctx.restore();

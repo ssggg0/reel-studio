@@ -155,13 +155,22 @@
     const kw = baseKeyword(p);
     const num = pickNumber(p);
     const hook2 = plain(p.hook && p.hook.line2);
-    return [
+    /* 성현님이 이미 넣어 둔 제목(프로젝트·편집본 프리셋)을 먼저 보여 주고, 모자란 칸만 자동 생성으로 채웁니다 */
+    const own = ((p.meta && p.meta.titles) || [])
+      .map(t => String(t || '').trim())
+      .filter(Boolean)
+      .map(t => ({ kind: '내 제목', text: UP.clampTitle(t), src: 'project' }));
+    const pool = [
       { kind: '호기심형', text: kw + ' — 아무도 말해주지 않은 이유', src: 'template' },
       { kind: '숫자·충격형', text: num ? (num.n + (num.unit || '초') + ' 만에 끝나는 ' + kw) : (kw + ', 3초면 이해됩니다'), src: 'template' },
       { kind: '반전형', text: kw + ' — 알고 보니 반전이 있었습니다', src: 'template' },
       { kind: '썰형', text: (hook2 || kw) + ' — 그 뒤에 벌어진 일', src: 'template' },
       { kind: '질문형', text: kw + ', 진짜 이게 맞을까요?', src: 'template' }
-    ].map(t => ({ kind: t.kind, text: UP.clampTitle(t.text), src: t.src }));
+    ];
+    const out = [];
+    own.forEach(t => { if (out.length < 5 && !out.some(x => x.text === t.text)) out.push(t); });
+    pool.forEach(t => { if (out.length < 5 && !out.some(x => x.text === UP.clampTitle(t.text))) out.push(t); });
+    return out.map(t => ({ kind: t.kind, text: UP.clampTitle(t.text), src: t.src }));
   };
 
   UP.titlesAI = async function (p) {

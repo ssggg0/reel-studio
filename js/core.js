@@ -31,7 +31,7 @@
     esc(s) {
       return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     },
-    /* rich text: #단어 → 강조, *단어* → 강조+밑줄 */
+    /* rich text: #단어 → 강조, *단어* → 강조+밑줄, [[단어]] → 강조(대본 v2 마크업) */
     rich(text, autoNumber) {
       text = String(text || '');
       const segs = [];
@@ -39,6 +39,10 @@
       let buf = '', i = 0;
       while (i < text.length) {
         const ch = text[i];
+        if (ch === '[' && text[i + 1] === '[') {
+          const end = text.indexOf(']]', i + 2);
+          if (end > i + 2) { push(buf); buf = ''; push(text.slice(i + 2, end), true); i = end + 2; continue; }
+        }
         if (ch === '#' && i + 1 < text.length && !/\s/.test(text[i + 1])) {
           push(buf); buf = '';
           let j = i + 1;
@@ -71,7 +75,10 @@
       return out;
     },
     strip(text) {
-      return String(text || '').replace(/#([^\s#]+)/g, '$1').replace(/\*([^*]+)\*/g, '$1');
+      return String(text || '')
+        .replace(/\[\[([^\]]+)\]\]/g, '$1')
+        .replace(/#([^\s#]+)/g, '$1')
+        .replace(/\*([^*]+)\*/g, '$1');
     },
     download(name, blob) {
       const a = document.createElement('a');
@@ -94,9 +101,11 @@
       } catch (e) { return false; }
     },
     totalDur(p) {
+      /* p.tail = 마지막 큐 뒤에 남는 영상 여운(초). 편집본 프리셋이 씁니다 */
+      const tail = p && Number(p.tail) > 0 ? Number(p.tail) : 0;
       const c = (p.cues || []).slice().sort((a, b) => a.start - b.start);
-      if (!c.length) return 0;
-      return Math.max(...c.map(x => Number(x.end) || 0));
+      if (!c.length) return tail;
+      return Math.max(...c.map(x => Number(x.end) || 0)) + tail;
     },
     cueAt(p, t) {
       for (const c of p.cues) if (t >= c.start - 0.001 && t < c.end - 0.001) return c;

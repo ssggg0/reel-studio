@@ -43,6 +43,8 @@
     renderSfxPack();
     bindVoiceLib();
     syncProjectToUI(true);
+    bindPresetBanner();
+    applyPresetFromUrl();
     bindSafeBadge();
     const demoList = safeList(RS.demoDiscover).slice(0, 12);
     renderDiscover(demoList, { mode: 'demo' });
@@ -84,6 +86,7 @@
     el('aPreset').textContent = (RS.presetById(p.presetId) || {}).name || '커스텀';
     el('bgmNow').textContent = p.bgm.on && p.bgm.id ? (RS.bgmList.find(b => b.id === p.bgm.id) || {}).name + ' · ' + Math.round(p.bgm.volume * 100) + '%' : '없음';
     updateMode();
+    syncPresetBanner();
   }
 
   /* ── tabs ───────────────────────────────────────────── */
@@ -172,6 +175,7 @@
     A.bindVideo(v);
     syncSourceUI();
     openStageVideo(url, f.name, f.size);
+    const sv = el('stageVideo'); if (sv) sv.poster = '';
     paintOverlay(true);
     touch();
     if (!el('previewModal').hidden) closePreview();
@@ -196,7 +200,144 @@
     const p = S.project;
     const sm = RS.sampleSources.find(s => s.id === (p.source.sample || 'docu'));
     const badge = el('stageBadge');
-    if (badge) badge.textContent = p.source.type === 'video' ? '내 영상' : ('샘플 · ' + (sm ? sm.name : '다큐 다크'));
+    if (badge) badge.textContent = p.source.type === 'video' ? (p.source.bundled ? '클린 원본' : '내 영상') : ('샘플 · ' + (sm ? sm.name : '다큐 다크'));
+  }
+
+  /* ══ 🎬 참외가 만든 편집본 프리셋 (커플 UNO v2) ══════════
+     URL ?preset=couples_uno 또는 1단계 상단 카드 하나로
+     클린 영상 + 대본 32큐 + 효과음 4곳이 그대로 열립니다.
+     이미 열어서 고친 편집본이 있으면 덮어쓰지 않고 그대로 이어서 엽니다. */
+  const PRESET_BACKUP_KEY = 'reelstudio.project.backup.v1';
+
+  function couplesProject() {
+    const cp = RS.couplesPreset;
+    const style = S.presets.find(x => x.id === cp.style.id) || RS.presetById('white-meme');
+    const p = RS.newProject();
+    p.id = U.uid();
+    p.name = '커플 UNO 쇼츠 v2';
+    p.topic = 'UNO 종이게임 · 9만 나오면 이기는 판에서 이기고 있던 사람이 마지막에 무너지는 순간';
+    p.presetId = style.id;
+    ['hook', 'sub', 'card', 'tag', 'bgm'].forEach(k => { if (style[k]) p[k] = U.clone(style[k]); });
+    p.grade = style.grade || 'none';
+    p.bright = style.bright || 0; p.contrast = style.contrast || 0; p.sat = style.sat || 0;
+    p.zoom = style.zoom || 1;
+    p.offset = style.offset == null ? 0.5 : style.offset;
+    p.letterbox = style.letterbox || 0;
+    p.voice.rate = style.voiceRate || 1;
+    p.bgm = { id: '', on: false, volume: 0, duck: 0.5 };
+    p.orig = { on: true, volume: 1 };
+    p.source = { type: 'video', bundled: true, url: cp.video.url, name: cp.video.name, sample: 'docu' };
+    p.tail = cp.tail || 0;
+    p.presetKey = cp.key;
+    const best = cp.titles[cp.bestTitle - 1] || cp.titles[0] || { lines: [] };
+    p.hook.line1 = best.lines[0] || '';
+    p.hook.line2 = best.lines[1] || '';
+    p.cues = cp.cues.map(c => ({
+      id: 'cu' + String(c.index).padStart(2, '0'),
+      text: c.text,
+      start: +c.start,
+      end: +c.end,
+      sfx: c.sfx || '',
+      sfxAt: c.sfxAt == null ? null : +c.sfxAt,
+      accent: c.accent || '',
+      comment: { on: false, text: '', name: '시청자' }
+    }));
+    p.meta.titles = cp.titles.map(t => U.strip(t.lines.join(' ')));
+    p.meta.selected = Math.max(0, cp.bestTitle - 1);
+    p.meta.desc = [
+      '"9가 나오면 이기는 게임" — 이기고 있던 사람이 마지막에 무너지는 UNO 한 판.',
+      '천천히 간다던 사람이 먼저 끝내고, 9를 기다리던 사람은 1과 4만 뽑습니다.',
+      '',
+      '#커플 #UNO #보드게임 #커플게임 #역전 #쇼츠'
+    ].join('\n');
+    p.meta.tags = '커플,UNO,보드게임,커플게임,역전,쇼츠';
+    return p;
+  }
+
+  function loadBundledVideo(url, name) {
+    const v = S.media.video;
+    if (!v || !url) return;
+    if (S.media.videoURL && S.media.videoURL.indexOf('blob:') === 0) URL.revokeObjectURL(S.media.videoURL);
+    S.media.videoURL = url;
+    S.media.videoName = name || '클린 원본.mp4';
+    S.project.source = { type: 'video', bundled: true, url: url, name: S.media.videoName, sample: 'docu' };
+    S.project.zoom = 1; S.project.offset = 0.5;
+    if (v.getAttribute('src') !== url) { v.src = url; try { v.load(); } catch (e) {} }
+    try { A.bindVideo(v); } catch (e) {}
+    openStageVideo(url, S.media.videoName, 0);
+    const sv = el('stageVideo');
+    if (sv) sv.poster = bundlePoster(url);
+    syncSourceUI();
+  }
+
+  function bundlePoster(url) {
+    return String(url || '')
+      .replace(/(^|\/)originals\//, '$1originals/thumbs/')
+      .replace(/\.mp4$/i, '.jpg');
+  }
+
+  function openCouplesPreset(fresh) {
+    const cp = RS.couplesPreset;
+    if (!cp) { RS.toast('편집본 프리셋을 찾지 못했습니다', 'err'); return; }
+    const cur = S.project;
+    const isPreset = !!(cur && cur.presetKey === cp.key);
+    if (!isPreset || fresh) {
+      /* 지금 작업하던 다른 프로젝트는 지우지 않고 백업해 둡니다 (설정 ▸ 프로젝트에서 되돌리기) */
+      if (cur && !isPreset && (cur.cues || []).length) RS.store.safeSet(PRESET_BACKUP_KEY, cur);
+      S.project = couplesProject();
+      RS.store.saveProject(S.project);
+    }
+    S.ui.pinnedCue = null; S.ui.selectedCue = null;
+    S.player.t = 0;
+    loadBundledVideo(cp.video.url, cp.video.name);
+    syncProjectToUI(true);
+    setTab('script');
+    stage.last = performance.now();
+    paintOverlay(true);
+    RS.toast(fresh ? '커플 UNO 편집본을 처음 상태로 되돌렸습니다'
+      : (isPreset ? '편집하던 커플 UNO 편집본을 이어서 엽니다'
+        : '커플 UNO 편집본을 열었습니다 · 클린 60초 · 대본 32큐 · 효과음 4곳'), 'ok');
+  }
+
+  function bindPresetBanner() {
+    const cp = RS.couplesPreset;
+    const card = el('presetBanner');
+    if (!cp || !card) return;
+    card.hidden = false;
+    const b = el('pbOpen');
+    if (b) b.addEventListener('click', () => openCouplesPreset(false));
+    const r = el('pbReset');
+    if (r) r.addEventListener('click', async () => {
+      if (!(await RS.confirm('처음 대본으로 되돌리기', '지금 고친 자막·효과음을 버리고 v2 처음 상태(32큐)로 돌아갑니다. 계속할까요?'))) return;
+      openCouplesPreset(true);
+    });
+    syncPresetBanner();
+  }
+
+  function syncPresetBanner() {
+    const cp = RS.couplesPreset, card = el('presetBanner');
+    if (!cp || !card) return;
+    const p = S.project || {};
+    const isPreset = !!(p.presetKey === cp.key);
+    card.classList.toggle('is-open', isPreset);
+    const st = el('pbState');
+    if (st) st.textContent = isPreset
+      ? '지금 열림 · ' + (p.cues || []).length + '큐 · ' + U.fmtTime(U.totalDur(p))
+      : cp.note;
+    const reset = el('pbReset');
+    if (reset) reset.hidden = !isPreset;
+    const open = el('pbOpen');
+    if (open) open.textContent = isPreset ? '이어서 편집' : '바로 열기';
+  }
+
+  function applyPresetFromUrl() {
+    let q = '';
+    try { q = String(location.search || ''); } catch (e) {}
+    const m = /[?&]preset=([^&]*)/.exec(q);
+    if (!m || !RS.couplesPreset) return;
+    const key = decodeURIComponent(m[1] || '');
+    if (key !== RS.couplesPreset.key) return;
+    openCouplesPreset(/[?&]fresh=1/.test(q));
   }
 
   /* ── script tab ─────────────────────────────────────── */
@@ -289,7 +430,12 @@
     el('cueList').addEventListener('change', e => {
       const row = e.target.closest('.cue'); if (!row) return;
       const c = S.project.cues.find(x => x.id === row.dataset.id); if (!c) return;
-      if (e.target.classList.contains('cue-sfx')) { c.sfx = e.target.value; if (c.sfx) A.playSfx(c.sfx); updateCueDuration(row, c); touch(); }
+      if (e.target.classList.contains('cue-sfx')) { c.sfx = e.target.value; if (!c.sfx) c.sfxAt = null; if (c.sfx) A.playSfx(c.sfx); updateCueDuration(row, c); touch(); renderCues(); }
+      if (e.target.classList.contains('cue-sfxat')) {
+        const v = e.target.value;
+        c.sfxAt = (v === '' || v == null) ? null : Math.max(0, +v);
+        updateCueDuration(row, c); touch();
+      }
       if (e.target.classList.contains('cue-cmt-on')) { c.comment.on = e.target.checked; updateCueDuration(row, c); touch(); drawStatic(); paintOverlay(true); }
     });
     el('cueList').addEventListener('click', e => {
@@ -373,7 +519,7 @@
     if (!box || !ov) return;
     const p = S.project, W = box.W, H = box.H, k = box.k;
     const cue = overlayCue();
-    const cKey = cue ? [cue.id, cue.text, cue.comment && cue.comment.on, cue.comment && cue.comment.text, cue.comment && cue.comment.name].join('~') : '';
+    const cKey = cue ? [cue.id, cue.text, cue.accent || '', cue.comment && cue.comment.on, cue.comment && cue.comment.text, cue.comment && cue.comment.name].join('~') : '';
     const key = [p.presetId, cKey, S.ui.pinnedCue || '', p.hook.line1, p.hook.line2, p.hook.style, p.hook.on,
       p.sub.fontSize, p.sub.box, p.card.on, p.card.style, Math.round(W), Math.round(H)].join('|');
     if (!force && key === lastOverlayKey) return;
@@ -445,7 +591,7 @@
         } else {
           s += 'text-shadow:0 3px 12px rgba(0,0,0,.9),0 1px 3px rgba(0,0,0,.9);';
         }
-        ovSub.innerHTML = richHTML(cue.text, sb.accent, sb.autoNumber);
+        ovSub.innerHTML = richHTML(cue.text, cue.accent || sb.accent, sb.autoNumber);
         ovSub.style.cssText = s + 'top:0px;opacity:0';
         const h = ovSub.offsetHeight || fs * 1.4;
         const cy = U.clamp(H * (sb.pos || 0.78), h / 2 + H * 0.04, H - h / 2 - H * 0.03);
@@ -684,6 +830,9 @@
     if (src.type === 'youtube' && src.id) {
       if (!S.ui.picked || !S.ui.picked.id) S.ui.picked = { id: src.id, url: src.url, title: src.title, channel: src.channel, views: src.views, cat: src.cat };
       openStageYoutube({ id: src.id, url: src.url, title: src.title || p.name, channel: src.channel, views: src.views });
+    } else if (src.type === 'video' && src.bundled && src.url) {
+      /* 편집본 프리셋·사이트에 번들된 클린 원본은 주소가 남아 있어 새로고침해도 다시 얹힙니다 */
+      loadBundledVideo(src.url, src.name);
     }
   }
 
@@ -1664,7 +1813,7 @@
   /* ── cues ───────────────────────────────────────────── */
   function autoGrow(t) { t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight) + 'px'; }
   function cueMetaText(c) {
-    const sfx = c.sfx ? RS.sfxName(c.sfx) : '없음';
+    const sfx = c.sfx ? (RS.sfxName(c.sfx) + (c.sfxAt != null ? ' @' + (+c.sfxAt).toFixed(2) + 's' : '')) : '없음';
     const cmt = c.comment && c.comment.on ? ('댓글: ' + (c.comment.text || '내용 없음')) : '댓글 없음';
     return (+c.start).toFixed(1) + '~' + (+c.end).toFixed(1) + 's · 효과음: ' + sfx + ' · ' + cmt;
   }
@@ -1726,6 +1875,7 @@
             </select>
             <label class="cmt-toggle"><input type="checkbox" class="cue-cmt-on"${c.comment.on ? ' checked' : ''}> 댓글</label>
             <input class="cmt-text" placeholder="댓글 내용" value="${U.esc(c.comment.text || '')}">
+            ${c.sfx ? `<label class="sfx-at" title="효과음이 터지는 시각(초) — 비우면 큐 시작에 맞춥니다">⏱ <input class="cue-sfxat" type="number" step="0.05" min="0" placeholder="자동" value="${c.sfxAt != null ? (+c.sfxAt).toFixed(2) : ''}" aria-label="효과음 시각">s</label>` : ''}
           </div>
         </div>`;
       list.appendChild(row);
@@ -1923,14 +2073,26 @@
   }
 
   const firedSfx = new Set();
+  /* 큐에 붙은 효과음이 터지는 시각 — sfxAt(초)이 있으면 그 시각, 없으면 큐 시작 */
+  function cueSfxTime(c) {
+    if (!c) return 0;
+    return (c.sfxAt != null && c.sfxAt !== '') ? (+c.sfxAt || 0) : (+c.start || 0);
+  }
+  function cueSfxHit(c, t) {
+    if (!c || !c.sfx) return false;
+    const at = cueSfxTime(c);
+    return t >= at - 0.001 && t < Math.max(at + 0.001, +c.end || at);
+  }
   function updateDuckAndTts() {
     const p = S.project;
     if (!S.player.playing) return;
     const t = nowT();
-    const cue = U.cueAt(p, t);
     const narrating = !!(p.voice.file && A.narrationBuf && t < (A.narrationBuf.duration || 0));
     A.duck(narrating);
-    if (cue && cue.sfx && !firedSfx.has(cue.id)) { firedSfx.add(cue.id); A.playSfx(cue.sfx); }
+    p.cues.forEach(c => {
+      if (!c.sfx || firedSfx.has(c.id)) return;
+      if (cueSfxHit(c, t)) { firedSfx.add(c.id); A.playSfx(c.sfx); }
+    });
   }
 
   function updatePlayBtns() {
@@ -2427,7 +2589,7 @@
       if (done) return;
       const t = (performance.now() - wallStart) / 1000;
       try { R.draw(ctx, W, H, p, t, { guide: false }); } catch (e) { window.__rsErrors.push('export draw: ' + e.message); }
-      p.cues.forEach(c => { if (c.sfx && !fired.has(c.id) && t >= c.start && t < c.end) { fired.add(c.id); A.playSfx(c.sfx); } });
+      p.cues.forEach(c => { if (c.sfx && !fired.has(c.id) && cueSfxHit(c, t)) { fired.add(c.id); A.playSfx(c.sfx); } });
       const pct = Math.min(99, Math.round((t / dur) * 100));
       el('xProgBar').style.width = pct + '%';
       el('xProgTxt').textContent = pct + '%';
@@ -3385,8 +3547,26 @@
     el('stReset').addEventListener('click', async () => {
       if (!(await RS.confirm('전체 초기화', '저장된 프로젝트·프리셋·키를 모두 지우고 데모로 돌아갑니다. 되돌릴 수 없습니다.'))) return;
       Object.values(RS.KEYS).forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+      try { localStorage.removeItem(PRESET_BACKUP_KEY); } catch (e) {}
       location.reload();
     });
+    const restoreBtn = el('stProjRestore');
+    if (restoreBtn) {
+      restoreBtn.hidden = !RS.store.safeGet(PRESET_BACKUP_KEY);
+      restoreBtn.addEventListener('click', async () => {
+        const b = RS.store.safeGet(PRESET_BACKUP_KEY);
+        if (!b) { restoreBtn.hidden = true; return; }
+        if (!(await RS.confirm('이전 작업 되돌리기', '커플 UNO 편집본을 열기 전에 작업하던 프로젝트로 돌아갑니다. 지금 열린 편집본의 수정 내용은 사라집니다. 계속할까요?'))) return;
+        RS.store.saveProject(b);
+        S.project = b;
+        S.player.t = 0; S.ui.pinnedCue = null; S.ui.selectedCue = null;
+        pause(); resetStage();
+        syncProjectToUI(true);
+        restoreBtn.hidden = true;
+        RS.closeModal('settings');
+        RS.toast('이전 프로젝트로 돌아왔습니다', 'ok');
+      });
+    }
   }
 
   function applyPreset(p) {
