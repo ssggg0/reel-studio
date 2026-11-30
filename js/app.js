@@ -3929,6 +3929,7 @@
     const pd = el('stPresetDesc'); if (pd) pd.textContent = p.desc || '';
     lastOverlayKey = '';
     syncStyleBar();
+    syncFilterRail(); /* 테마를 바꿔도 화면 필터 선택은 그대로 */
     paintOverlay(true);
   }
 
