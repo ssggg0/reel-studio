@@ -4,63 +4,252 @@
   const RS = window.RS;
 
   const AI = RS.ai = {};
-  const MODEL_CANDIDATES = ['gemini-3.5-flash', 'gemini-3.7-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  /* 모델 후보 — 실제로 이 키에서 동작하는 순서로 둡니다.
+     (2026-11-30 실측: 3.5/3.6/3.8-flash는 503 혼잡이 잦고, 2.5-flash는 신규 사용자 404,
+      lite 계열(3.1·3.5·flash-lite-latest)이 텍스트·영상 모두 안정적으로 동작) */
+  const MODEL_CANDIDATES = [
+    /* 지금 가장 안정적인 lite 계열을 먼저 — 첫 요청부터 성공해야 실패 로그도 안 남습니다 */
+    'gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest',
+    /* 품질 우선 폴백 (요즘 503·429가 잦아 뒤에 둡니다) */
+    'gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.7-flash', 'gemini-3.6-flash',
+    'gemini-2.5-flash-lite', 'gemini-2.5-flash'
+  ];
+  /* lite 모델은 thinkingConfig를 받지 않아 400이 납니다 — 보내지 않습니다 */
+  const isLite = m => /lite/i.test(m);
+  /* 503(혼잡) 난 모델은 10분간 건너뜁니다 — 매번 5~6번 왕복하며 50초를 버리지 않게 */
+  const coolUntil = {};
+  const COOL_MS = 10 * 60 * 1000;
 
   AI.hasGemini = () => !!(RS.state.settings && RS.state.settings.gemini);
   /* 저장된 키가 없어도 기본 키로 실시간이 돌기 때문에, 키가 하나라도 있으면 연결로 봅니다 */
   AI.hasYouTube = () => !!(RS.tube && RS.tube.hasKey ? RS.tube.hasKey() : (RS.state.settings && RS.state.settings.youtube));
 
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-  /* ── Gemini 호출 ─────────────────────────────────────── */
+  /* ── 오류 문구 (성현님이 원인을 바로 알 수 있게 한국어로) ── */
+  function friendlyError(status, body) {
+    const b = String(body || '');
+    if (status === 400 && /API key not valid|API_KEY_INVALID|invalid api key/i.test(b)) {
+      return 'Gemini 키가 거부되었습니다 — ⚙설정에서 키를 다시 확인해 주세요';
+    }
+    if (status === 403) return '이 키로는 이 모델을 쓸 수 없습니다(403) — ⚙설정의 키·권한을 확인해 주세요';
+    if (status === 429) return 'Gemini 무료 한도를 넘었습니다(429) — 1분 뒤 다시 눌러 주세요';
+    if (status === 503) return 'Gemini 서버가 혼잡합니다(503) — 1~2분 뒤 다시 눌러 주세요';
+    if (status === 404) return '모델을 찾지 못했습니다(404)';
+    return 'Gemini ' + status + ' · ' + b.slice(0, 200);
+  }
+
+  /* ── 파일 업로드 (로컬 MP4 → Gemini File API) ───────────────
+     13MB 커플 UNO 클립처럼 유튜브 ID가 없는 로컬 영상도 대사를 뽑을 수 있게. */
+  const fileCache = new Map(); /* 같은 파일은 40분간 다시 올리지 않습니다 */
+  function blobKey(blob, name) { return (name || '') + '|' + blob.size + '|' + (blob.lastModified || 0); }
+
+  async function fetchBlob(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('영상을 읽지 못했습니다 (' + res.status + ')');
+    return await res.blob();
+  }
+
+  function fileToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || '').split(',')[1] || '');
+      fr.onerror = () => reject(new Error('영상을 읽지 못했습니다'));
+      fr.readAsDataURL(blob);
+    });
+  }
+
+  async function uploadVideo(blob, key, name, onStatus) {
+    const ck = blobKey(blob, name);
+    const hit = fileCache.get(ck);
+    if (hit && hit.exp > Date.now() + 120000) return hit.uri;
+    if (onStatus) onStatus('영상을 Gemini에 올리는 중… (한 번만)');
+    const start = await fetch('https://generativelanguage.googleapis.com/upload/v1beta/files', {
+      method: 'POST',
+      headers: {
+        'x-goog-api-key': key,
+        'X-Goog-Upload-Protocol': 'resumable',
+        'X-Goog-Upload-Command': 'start',
+        'X-Goog-Upload-Header-Content-Length': String(blob.size),
+        'X-Goog-Upload-Header-Content-Type': blob.type || 'video/mp4',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ file: { display_name: (name || 'reel.mp4').slice(0, 60) } })
+    });
+    if (!start.ok) {
+      let t = ''; try { t = await start.text(); } catch (e) {}
+      const err = new Error(friendlyError(start.status, t)); err.status = start.status; throw err;
+    }
+    const upUrl = start.headers.get('X-Goog-Upload-URL') || start.headers.get('x-goog-upload-url');
+    if (!upUrl) throw new Error('영상 업로드 주소를 받지 못했습니다');
+    if (onStatus) onStatus('영상 올리는 중… ' + Math.round(blob.size / 1048576) + 'MB');
+    const put = await fetch(upUrl, {
+      method: 'POST',
+      headers: {
+        'x-goog-api-key': key,
+        'X-Goog-Upload-Offset': '0',
+        'X-Goog-Upload-Command': 'upload, finalize',
+        'Content-Type': blob.type || 'video/mp4'
+      },
+      body: blob
+    });
+    if (!put.ok) {
+      let t = ''; try { t = await put.text(); } catch (e) {}
+      const err = new Error(friendlyError(put.status, t)); err.status = put.status; throw err;
+    }
+    let j = {};
+    try { j = await put.json(); } catch (e) {}
+    const f = j.file || {};
+    let uri = f.uri || '', state = f.state || '';
+    for (let i = 0; i < 40 && state === 'PROCESSING'; i++) {
+      if (onStatus) onStatus('영상 분석 준비 중…');
+      await sleep(1500);
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/' + f.name, { headers: { 'x-goog-api-key': key } });
+      if (!r.ok) break;
+      const d = await r.json();
+      state = d.state || state; uri = d.uri || uri;
+    }
+    if (!uri) throw new Error('영상 업로드에 실패했습니다');
+    fileCache.set(ck, { uri, exp: Date.now() + 40 * 60 * 1000 });
+    return uri;
+  }
+
+  /* 영상 파트 만들기: 유튜브 URL · 작은 파일(inline) · 큰 파일(File API) */
+  async function videoPart(media, key, onStatus) {
+    if (media.kind === 'youtube') return { fileData: { fileUri: media.url } };
+    const blob = media.blob;
+    if (!blob) throw new Error('영상 파일이 없습니다');
+    const INLINE_MAX = 8 * 1024 * 1024; /* 작은 파일만 inline — 큰 파일은 File API(한 번만 올리고 재시도는 가볍게) */
+    if (media.mode !== 'file' && blob.size <= INLINE_MAX) {
+      if (onStatus) onStatus('영상을 읽는 중…');
+      const data = await fileToBase64(blob);
+      return { inlineData: { mimeType: blob.type || 'video/mp4', data: data } };
+    }
+    const uri = await uploadVideo(blob, key, media.name, onStatus);
+    return { fileData: { fileUri: uri, mimeType: blob.type || 'video/mp4' } };
+  }
+
+  /* ── Gemini 호출 (모델 폴백 · 시간 초과 · 혼잡 쿨다운) ───── */
   let goodModel = '';
+
+  /* 모델 하나에 실제로 요청 (thinking 설정 미지원 모델은 한 번 빼고 재시도) */
+  async function attemptModel(model, parts, o, key, timeoutMs) {
+    let noThink = isLite(model) || o.think !== true; /* lite·기본값은 thinking 설정 없이 */
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const gen = {
+        temperature: o.temperature == null ? 0.9 : o.temperature,
+        topP: 0.95,
+        maxOutputTokens: o.maxOutputTokens || 8192,
+        responseMimeType: 'application/json'
+      };
+      if (!noThink) gen.thinkingConfig = { thinkingBudget: 0 };
+      const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      const tm = setTimeout(() => { if (ctrl) ctrl.abort(); }, timeoutMs);
+      let res = null;
+      try {
+        res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: parts }], generationConfig: gen }),
+          signal: ctrl ? ctrl.signal : undefined
+        });
+      } catch (e) {
+        clearTimeout(tm);
+        const err = new Error(e && e.name === 'AbortError'
+          ? '응답이 너무 늦어 끊었습니다 — 다시 눌러 주세요'
+          : '네트워크 오류 — 연결을 확인해 주세요');
+        err.timeout = e && e.name === 'AbortError';
+        throw err;
+      }
+      clearTimeout(tm);
+      if (res.ok) {
+        let data = null;
+        try { data = await res.json(); } catch (e) {}
+        const ps = (((data || {}).candidates || [])[0] || {}).content || {};
+        const text = ((ps.parts) || []).map(p => p.text || '').join('\n').trim();
+        if (!text) { const err = new Error('빈 응답'); throw err; }
+        return text;
+      }
+      let body = '';
+      try { body = await res.text(); } catch (e) {}
+      /* thinking 설정을 못 받는 모델이면 한 번은 빼고 다시 */
+      if (res.status === 400 && !noThink && /think/i.test(body)) { noThink = true; continue; }
+      const err = new Error(friendlyError(res.status, body));
+      err.status = res.status;
+      err.busy = (res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504);
+      err.quota = (res.status === 429);
+      err.keyProblem = (res.status === 401 || res.status === 403 || (res.status === 400 && /API key|API_KEY/i.test(body)));
+      /* 혼잡은 순간적인 경우가 많아 한 번은 같은 모델로 바로 재시도 */
+      if (err.busy && attempt === 0) { await sleep(900); continue; }
+      throw err;
+    }
+    throw new Error('요청 형식을 맞추지 못했습니다');
+  }
+
+  /* 여러 모델을 동시에 시도(헤지) — 첫 성공을 씁니다.
+     혼잡한 flash 모델을 100초씩 기다리지 않고, 9~15초 뒤 lite 모델을 같이 띄웁니다. */
   async function callGemini(prompt, key, opts) {
     const o = opts || {};
-    let lastErr = null;
-    /* 한 번 성공한 모델을 기억해 두고 그 모델부터 부릅니다 —
-       예전에는 매 호출마다 없는 모델 404를 5~6번씩 왕복했습니다. */
+    if (!key) throw new Error('Gemini 키가 없습니다 — ⚙설정에서 넣어주세요');
+    const parts = (o.parts || []).slice();
+    if (o.media) parts.push(await videoPart(o.media, key, o.onStatus));
+    parts.push({ text: prompt });
+    const timeoutMs = o.timeoutMs || (o.media ? 95000 : 45000);
+    const hedgeMs = o.hedgeMs || (o.media ? 15000 : 9000);
+    const totalMs = o.totalMs || (o.media ? 230000 : 120000);
     const models = goodModel
       ? [goodModel].concat(MODEL_CANDIDATES.filter(m => m !== goodModel))
-      : MODEL_CANDIDATES;
-    for (const model of models) {
-      const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + encodeURIComponent(key);
-      try {
-        const parts = [];
-        if (o.videoUrl) parts.push({ fileData: { fileUri: o.videoUrl } });
-        parts.push({ text: prompt });
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ role: 'user', parts: parts }],
-            generationConfig: {
-              temperature: o.temperature == null ? 0.9 : o.temperature,
-              topP: 0.95,
-              maxOutputTokens: o.maxOutputTokens || 8192,
-              responseMimeType: 'application/json'
-            }
-          })
-        });
-        if (res.status === 404) { lastErr = new Error('모델 없음: ' + model); continue; }
-        if (!res.ok) {
-          const t = await res.text();
-          const err = new Error('Gemini ' + res.status + ' · ' + t.slice(0, 220));
-          err.status = res.status;
-          /* 과부하(503)·일시 오류는 다음 모델로 넘어갑니다 */
-          if (res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504) { lastErr = err; continue; }
-          throw err;
+      : MODEL_CANDIDATES.slice();
+    let queue = models.filter(m => !(coolUntil[m] > Date.now()));
+    if (!queue.length) queue = models.slice(0, 3); /* 다 쉬는 중이면 그래도 시도 */
+    const hedgeBudget = o.media ? 3 : 3; /* 동시에 최대 3개 */
+
+    return new Promise((resolve, reject) => {
+      let done = false, next = 0, active = 0, bestErr = null, launched = 0;
+      const timers = [];
+      const finish = (fn, v) => {
+        if (done) return;
+        done = true;
+        timers.forEach(t => clearTimeout(t));
+        fn(v);
+      };
+      const summarize = () => {
+        if (bestErr && bestErr.keyProblem) return bestErr;
+        if (bestErr && /혼잡|503/.test(bestErr.message)) return new Error('Gemini가 지금 혼잡합니다(503) — 1~2분 뒤 다시 눌러 주세요');
+        return bestErr || new Error('Gemini 호출 실패');
+      };
+      const launch = () => {
+        if (done) return;
+        if (next >= queue.length) {
+          if (active === 0) finish(reject, summarize());
+          return;
         }
-        const data = await res.json();
-        const parts2 = (((data.candidates || [])[0] || {}).content || {}).parts || [];
-        const text = parts2.map(p => p.text || '').join('\n').trim();
-        if (!text) throw new Error('빈 응답');
-        goodModel = model;
-        return text;
-      } catch (e) {
-        lastErr = e;
-        if (String(e.message || '').includes('400') || String(e.message || '').includes('403')) break;
-      }
-    }
-    throw lastErr || new Error('Gemini 호출 실패');
+        const model = queue[next++];
+        active++; launched++;
+        attemptModel(model, parts, o, key, timeoutMs).then(text => {
+          active--;
+          if (done) return;
+          goodModel = model;
+          finish(resolve, text);
+        }).catch(err => {
+          active--;
+          if (err && err.busy) coolUntil[model] = Date.now() + COOL_MS;
+          if (err && err.timeout) coolUntil[model] = Date.now() + 120000;
+          if (err && (err.quota || err.status === 404)) coolUntil[model] = Date.now() + 60000;
+          if (err && !bestErr) bestErr = err;
+          if (done) return;
+          if (err && err.keyProblem) { finish(reject, err); return; }
+          if (next < queue.length && active < hedgeBudget) launch();
+          else if (active === 0) finish(reject, summarize());
+        });
+        /* 첫 모델이 늦으면 다음 모델을 같이 띄웁니다 */
+        if (next < queue.length && active < hedgeBudget) timers.push(setTimeout(launch, hedgeMs));
+      };
+      launch();
+      timers.push(setTimeout(() => {
+        if (!done) finish(reject, bestErr || new Error('응답이 너무 늦어 끊었습니다 — 다시 눌러 주세요'));
+      }, totalMs));
+    });
   }
 
   /* Gemini가 JSON을 살짝 망쳐도(후행 쉼표·곡선 따옴표·토큰 한도로 잘림) 살려냅니다 */
@@ -99,9 +288,18 @@
     let s = String(text == null ? '' : text).trim();
     if (!s) throw new Error('빈 응답');
     s = s.replace(/^\uFEFF/, '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+    /* 모델이 배열만 돌려주는 경우(예: lite 계열)도 받아 줍니다 */
+    const bareArray = s.charAt(0) === '[';
     const a = s.indexOf('{'), b = s.lastIndexOf('}');
-    if (a >= 0 && b > a) s = s.slice(a, b + 1);
+    if (!bareArray && a >= 0 && b > a) s = s.slice(a, b + 1);
     const attempt = t => { try { return JSON.parse(t); } catch (e) { return null; } };
+    if (bareArray) {
+      const n = s.lastIndexOf(']');
+      if (n > 0) s = s.slice(0, n + 1);
+      let j0 = attempt(s);
+      if (!j0) j0 = attempt(closeJson(s));
+      if (Array.isArray(j0)) return { lines: j0 };
+    }
     let j = attempt(s);
     if (j) return j;
     let t = s
@@ -807,19 +1005,42 @@ ${retry ? '11. 지난번보다 더 꼼꼼하게 다시 듣고, 시간이 밀리�
     return cues;
   }
 
+  /* 영상 소스 정리 — 유튜브 ID가 있으면 유튜브 URL, 없으면 실제 파일(로컬 MP4·번들 원본)을 올려서 분석 */
+  async function resolveVideoMedia(it, key, onStatus) {
+    const o = it || {};
+    const vid = (o.id && /^[A-Za-z0-9_-]{6,}$/.test(String(o.id))) ? String(o.id)
+      : (String(o.url || '').match(/(?:shorts\/|watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{6,})/) || [])[1] || '';
+    if (vid) return { kind: 'youtube', url: 'https://www.youtube.com/watch?v=' + vid };
+    const src = o.media || {};
+    const url = src.url || o.videoUrl || '';
+    const name = src.name || o.videoName || 'reel.mp4';
+    let blob = src.blob || o.blob || null;
+    if (!blob) {
+      if (!url) throw new Error('영상이 스테이지에 없습니다 — 1단계에서 영상을 고르거나 📂 영상 올리기로 넣어 주세요');
+      if (onStatus) onStatus('영상을 읽는 중…');
+      blob = await fetchBlob(url);
+    }
+    if (!blob || !blob.size) throw new Error('영상 파일이 비어 있습니다');
+    if (blob.size > 190 * 1024 * 1024) throw new Error('영상이 너무 큽니다(190MB 초과) — 60초 이하로 잘라 주세요');
+    return { kind: 'file', blob: blob, name: name, mode: src.mode };
+  }
+
   AI.dialogue = async function (item, opts) {
     const key = RS.state.settings && RS.state.settings.gemini;
-    if (!key) throw new Error('Gemini 키 없음');
+    if (!key) throw new Error('Gemini 키가 없습니다 — ⚙설정에서 넣어 주세요');
     const it = item || {};
-    const vid = (it.id && /^[A-Za-z0-9_-]{6,}$/.test(String(it.id))) ? String(it.id)
-      : (String(it.url || '').match(/(?:shorts\/|watch\?v=|youtu\.be\/)([A-Za-z0-9_-]{6,})/) || [])[1] || '';
-    if (!vid) throw new Error('영상 ID를 찾지 못했습니다');
+    const o = opts || {};
     const meta = { title: it.title || '', channel: it.channel || '', cat: it.cat || '', dur: +it.len || 0 };
-    const retry = Math.max(0, +(opts && opts.retry) || 0);
+    const retry = Math.max(0, +(o.retry) || 0);
+    const media = await resolveVideoMedia(it, key, o.onStatus);
+    if (o.onStatus) o.onStatus(media.kind === 'youtube' ? '영상 속 대사 듣는 중… (10~40초)' : '영상 속 대사 듣는 중… (올린 영상 20~60초)');
     const text = await callGemini(DIALOGUE_PROMPT(meta, retry), key, {
-      videoUrl: 'https://www.youtube.com/watch?v=' + vid,
+      media: media,
       temperature: retry ? 0.55 : 0.2,
-      maxOutputTokens: 8192
+      maxOutputTokens: 8192,
+      timeoutMs: 95000,
+      totalMs: 230000,
+      onStatus: o.onStatus
     });
     const j = (() => {
       try { return parseJson(text); }
@@ -833,7 +1054,7 @@ ${retry ? '11. 지난번보다 더 꼼꼼하게 다시 듣고, 시간이 밀리�
     const lines = Array.isArray(j.lines) ? j.lines : [];
     const duration = +(j.duration || 0) || (+it.len || 0);
     const cues = toCues(lines, duration);
-    if (!cues.length) throw new Error('영상에서 말소리를 찾지 못했습니다');
+    if (!cues.length) throw new Error('영상에서 대사를 찾지 못했습니다 — 다른 영상으로 시도하거나 대사를 직접 적어 주세요');
     return {
       source: 'gemini-video',
       lang: String(j.lang || it.lang || '').slice(0, 6),
@@ -868,12 +1089,20 @@ ${JSON.stringify(list)}
     return map;
   };
 
-  /* ── 연결 테스트 ─────────────────────────────────────── */
+  /* ── 연결 테스트 (모델 목록이 아니라 실제 생성까지 해봅니다) ── */
   AI.testGemini = async function (key) {
-    const url = 'https://generativelanguage.googleapis.com/v1beta/models?key=' + encodeURIComponent(key);
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('키가 거부되었습니다 (' + res.status + ')');
-    const d = await res.json();
-    return (d.models || []).length;
+    const k = String(key || '').trim();
+    if (!k) throw new Error('키가 비어 있습니다');
+    const list = await fetch('https://generativelanguage.googleapis.com/v1beta/models', { headers: { 'x-goog-api-key': k } });
+    if (!list.ok) throw new Error('키가 거부되었습니다 (' + list.status + ')');
+    const d = await list.json();
+    const n = (d.models || []).length;
+    /* 진짜로 한 번 생성해서 되는 모델을 확인합니다 */
+    const text = await callGemini('JSON만 출력: {"ok":true}', k, { temperature: 0, maxOutputTokens: 256, timeoutMs: 40000 });
+    let ok = false;
+    try { ok = !!(AI.parseJson(text) || {}).ok; } catch (e) { ok = !!String(text).trim(); }
+    if (!ok) throw new Error('키는 받았지만 응답이 비었습니다');
+    return n;
   };
+  AI.currentModel = () => goodModel || '';
 })();

@@ -107,6 +107,9 @@
       lastOverlayKey = '';
       paintOverlay(true);
       updateScriptStatus();
+      syncFilterRail();
+      syncStagePlay();
+      paintScrub(stage.capT || 0);
       const sv = el('stageVideo');
       if (sv && stage.kind === 'video' && sv.paused) { try { const pr = sv.play(); if (pr && pr.catch) pr.catch(() => {}); } catch (e) {} }
     } else {
@@ -232,8 +235,9 @@
     p.topic = 'UNO 종이게임 · 9만 나오면 이기는 판에서 이기고 있던 사람이 마지막에 무너지는 순간';
     p.presetId = style.id;
     ['hook', 'sub', 'card', 'tag', 'bgm'].forEach(k => { if (style[k]) p[k] = U.clone(style[k]); });
-    p.grade = style.grade || 'none';
-    p.bright = style.bright || 0; p.contrast = style.contrast || 0; p.sat = style.sat || 0;
+    p.grade = 'none';
+    p.filter = 'none';
+    p.bright = 0; p.contrast = 0; p.sat = 0;
     p.zoom = style.zoom || 1;
     p.offset = style.offset == null ? 0.5 : style.offset;
     p.letterbox = style.letterbox || 0;
@@ -551,7 +555,7 @@
       p.hook.line1, p.hook.line2, p.hook.style, p.hook.on, p.hook.size, p.hook.color, p.hook.accent, p.hook.bg, p.hook.pad, p.hook.lh, p.hook.band,
       p.sub.fontSize, p.sub.box, p.sub.pos, p.sub.accent, p.sub.weight, p.sub.boxColor, p.sub.radius, p.sub.stroke, p.sub.autoNumber, p.sub.on,
       p.card.on, p.card.style, p.card.x, p.card.y, p.card.scale, p.card.bg, p.card.radius, p.card.name,
-      p.grade, p.bright, p.contrast, p.sat,
+      p.grade, p.bright, p.contrast, p.sat, p.filter,
       Math.round(W), Math.round(H)].join('|');
     if (!force && key === lastOverlayKey) return;
     lastOverlayKey = key;
@@ -560,7 +564,7 @@
     const ovVig = el('ovVig');
     if (ovVig) {
       const r0 = Math.min(W, H) * 0.22, r1 = Math.max(W, H) * 0.72;
-      const a = (p.grade || 'none') === 'none' ? 0.28 : 0.42;
+      const a = (p.filter || 'none') === 'none' ? 0.28 : 0.34;
       ovVig.style.background = 'radial-gradient(circle ' + r1.toFixed(1) + 'px at 50% 50%, rgba(0,0,0,0) '
         + (r0 / r1 * 100).toFixed(1) + '%, rgba(0,0,0,' + a + ') 100%)';
     }
@@ -728,15 +732,17 @@
     if (!fr) return;
     const id = (v.id && /^[A-Za-z0-9_-]{6,}$/.test(String(v.id))) ? String(v.id) : ytIdOf(v.url);
     if (!id) { updateStageFoot(null); return; }
-    fr.src = 'https://www.youtube.com/embed/' + id + '?playsinline=1&autoplay=1&mute=1&loop=1&playlist=' + id + '&controls=0&modestbranding=1&rel=0';
+    fr.src = 'https://www.youtube.com/embed/' + id + '?playsinline=1&autoplay=1&mute=1&loop=1&playlist=' + id + '&controls=0&modestbranding=1&rel=0&enablejsapi=1&origin=' + encodeURIComponent(location.origin);
     fr.hidden = false;
     if (vd) { vd.hidden = true; try { vd.pause(); } catch (e) {} }
     if (sh) sh.hidden = false;
     if (em) em.hidden = true;
-    stage.kind = 'youtube'; stage.ytId = id; stage.capT = 0; stage.last = performance.now();
+    stage.kind = 'youtube'; stage.ytId = id; stage.capT = 0; stage.last = performance.now(); stage.ytPlaying = true;
     updateStageFoot({ kind: 'youtube', title: v.title || S.project.name, channel: v.channel, views: v.views, url: v.url || ('https://www.youtube.com/shorts/' + id) });
     paintStageMedia();
     paintOverlay(true);
+    syncStagePlay();
+    paintScrub(0);
   }
 
   function openStageVideo(url, name, size) {
@@ -759,6 +765,8 @@
     updateStageFoot({ kind: 'video', name: name || S.media.videoName, size });
     paintStageMedia();
     paintOverlay(true);
+    syncStagePlay();
+    paintScrub(vd.currentTime || 0);
   }
 
   function resetStage() {
@@ -771,6 +779,7 @@
     updateStageFoot(null);
     lastOverlayKey = '';
     paintOverlay(true);
+    syncStagePlay();
   }
 
   function applyStageStyle(i) {
@@ -804,7 +813,165 @@
     box.innerHTML = builtinPresets().map((p, i) =>
       `<button class="sd" data-i="${i}" type="button" title="${U.esc(p.name)}" aria-label="${U.esc(p.name)}"></button>`).join('');
     box.querySelectorAll('button').forEach(b => b.addEventListener('click', () => applyStageStyle(+b.dataset.i)));
+    renderFilterRail();
     syncStyleBar();
+  }
+
+  /* ══ 재생/일시정지 버튼 · 쇼츠식 하단 시점 조절 바 ═══════════
+     · 영상 탭(또는 ▶/⏸ 버튼) 한 번으로 재생·정지 — 음소거 상태와 무관하게 동작
+     · 맨 아래 얇은 바를 터치/드래그하면 그 시점으로 즉시 이동(자막 큐도 같이 동기화) */
+  function stageDurSec() {
+    if (stage.kind === 'video') {
+      const v = el('stageVideo');
+      if (v && v.duration && isFinite(v.duration)) return v.duration;
+    }
+    return U.totalDur(S.project) || 0;
+  }
+  function ytCommand(func, args) {
+    const fr = el('stageIframe');
+    if (!fr || !fr.contentWindow) return;
+    try { fr.contentWindow.postMessage(JSON.stringify({ event: 'command', func: func, args: args || [] }), '*'); } catch (e) {}
+  }
+  function stageIsPlaying() {
+    if (stage.kind === 'video') { const v = el('stageVideo'); return !!(v && !v.paused && !v.ended); }
+    if (stage.kind === 'youtube') return stage.ytPlaying !== false;
+    return false;
+  }
+  function syncStagePlay() {
+    const btn = el('stagePlay'), sc = el('stageScrub');
+    const on = stageIsPlaying();
+    if (btn) {
+      btn.hidden = stage.kind === 'none';
+      btn.textContent = on ? '❚❚' : '▶';
+      btn.classList.toggle('is-playing', on);
+      btn.setAttribute('aria-label', on ? '일시정지' : '재생');
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    if (sc) sc.hidden = stage.kind === 'none';
+  }
+  function toggleStagePlay() {
+    if (stage.kind === 'video') {
+      const v = el('stageVideo');
+      if (!v) return;
+      if (v.paused || v.ended) { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); }
+      else v.pause();
+      stage.last = performance.now();
+      syncStagePlay();
+    } else if (stage.kind === 'youtube') {
+      const on = !stageIsPlaying();
+      stage.ytPlaying = on;
+      ytCommand(on ? 'playVideo' : 'pauseVideo');
+      syncStagePlay();
+    }
+    try { if (navigator.vibrate) navigator.vibrate(4); } catch (e) {}
+  }
+  let ssCueKey = '';
+  function renderStageScrubCues() {
+    const box = el('ssCues');
+    if (!box) return;
+    const p = S.project, dur = stageDurSec() || U.totalDur(p) || 1;
+    const key = (p.cues || []).map(c => c.start + ':' + c.end).join(',') + '|' + dur;
+    if (key === ssCueKey) return;
+    ssCueKey = key;
+    box.innerHTML = (p.cues || []).map(c => {
+      const w = Math.max(0.6, ((Math.min(c.end, dur) - Math.min(c.start, dur)) / dur) * 100);
+      return '<i style="width:' + w.toFixed(2) + '%"></i>';
+    }).join('');
+  }
+  function paintScrub(t) {
+    const dur = stageDurSec() || 1;
+    const pct = U.clamp((t == null ? stage.capT : t) / dur, 0, 1) * 100;
+    const f = el('ssFill'), k = el('ssKnob'), sc = el('stageScrub');
+    if (f) f.style.width = pct.toFixed(2) + '%';
+    if (k) k.style.left = pct.toFixed(2) + '%';
+    if (sc) sc.setAttribute('aria-valuenow', Math.round(pct));
+    renderStageScrubCues();
+  }
+  function stageSeekTo(t) {
+    const dur = stageDurSec();
+    t = U.clamp(t, 0, Math.max(0, (dur || 0) - 0.03));
+    stage.capT = t;
+    stage.last = performance.now();
+    S.ui.pinnedCue = null;
+    S.player.t = t;
+    if (stage.kind === 'video') {
+      const v = el('stageVideo');
+      if (v && v.duration) { try { v.currentTime = t; } catch (e) {} }
+    } else if (stage.kind === 'youtube') {
+      ytCommand('seekTo', [t, true]);
+    }
+    paintOverlay(true);
+    paintScrub(t);
+  }
+  function bindStageScrub() {
+    const sc = el('stageScrub');
+    if (!sc) return;
+    let drag = false;
+    const at = e => {
+      const r = sc.getBoundingClientRect();
+      const cx = (e.touches && e.touches[0] ? e.touches[0].clientX
+        : (e.changedTouches && e.changedTouches[0] ? e.changedTouches[0].clientX : e.clientX));
+      return U.clamp((cx - r.left) / Math.max(1, r.width), 0, 1) * (stageDurSec() || 0);
+    };
+    const begin = e => {
+      if (stage.kind === 'none') return;
+      drag = true; stage.tapGuard = true;
+      sc.classList.add('is-drag');
+      if (e.cancelable) e.preventDefault();
+      stageSeekTo(at(e));
+      if (navigator.vibrate) { try { navigator.vibrate(3); } catch (_) {} }
+    };
+    const move = e => { if (!drag) return; if (e.cancelable) e.preventDefault(); stageSeekTo(at(e)); };
+    const end = () => { if (!drag) return; drag = false; sc.classList.remove('is-drag'); setTimeout(() => { stage.tapGuard = false; }, 80); };
+    if (window.PointerEvent) {
+      sc.addEventListener('pointerdown', e => {
+        begin(e);
+        try { sc.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      sc.addEventListener('pointermove', move);
+      sc.addEventListener('pointerup', end);
+      sc.addEventListener('pointercancel', end);
+    } else {
+      sc.addEventListener('touchstart', begin, { passive: false });
+      sc.addEventListener('touchmove', move, { passive: false });
+      sc.addEventListener('touchend', end);
+      sc.addEventListener('touchcancel', end);
+      sc.addEventListener('mousedown', begin);
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', end);
+    }
+  }
+
+  /* ══ 🎨 화면 필터 — 편집 테마와 별개 ═══════════════════ */
+  function renderFilterRail() {
+    const box = el('filterRail');
+    if (!box) return;
+    const cur = (S.project && S.project.filter) || 'none';
+    box.innerHTML = RS.FILTERS.map(f =>
+      `<button type="button" class="fc${f.id === cur ? ' on' : ''}" data-f="${f.id}" role="radio" aria-checked="${f.id === cur}" title="${U.esc(f.short)}">${U.esc(f.name)}</button>`).join('');
+    box.querySelectorAll('button').forEach(b => b.addEventListener('click', () => applyFilter(b.dataset.f)));
+  }
+  function syncFilterRail() {
+    const box = el('filterRail');
+    if (!box) return;
+    const cur = (S.project && S.project.filter) || 'none';
+    box.querySelectorAll('button').forEach(b => {
+      const on = b.dataset.f === cur;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', on ? 'true' : 'false');
+      if (on && b.scrollIntoView) { try { b.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch (e) {} }
+    });
+  }
+  function applyFilter(id) {
+    const p = S.project;
+    p.filter = RS.filterById(id).id;
+    lastOverlayKey = '';
+    paintStageMedia();
+    paintOverlay(true);
+    syncFilterRail();
+    drawStatic();
+    touch();
+    try { if (navigator.vibrate) navigator.vibrate(4); } catch (e) {}
   }
 
   function stagePlaying() {
@@ -823,6 +990,8 @@
       if (stage.kind === 'video' && v && v.duration && !v.paused && !v.ended && !v.seeking) stage.capT = v.currentTime;
       else stage.capT = (stage.capT + dt) % dur;
     }
+    const sv = el('stageVideo');
+    paintScrub(stage.kind === 'video' && sv && sv.duration ? sv.currentTime : stage.capT);
     paintOverlay(false);
   }
   function jumpStageToCue(t) {
@@ -892,10 +1061,16 @@
 
     const wrap = el('stageWrap');
     if (wrap) {
-      let sx = 0, sy = 0, st = 0, tracking = false;
+      let sx = 0, sy = 0, st = 0, tracking = false, moved = false;
       wrap.addEventListener('touchstart', e => {
         if (e.touches.length !== 1) return;
-        const t = e.touches[0]; sx = t.clientX; sy = t.clientY; st = Date.now(); tracking = true;
+        const t = e.touches[0]; sx = t.clientX; sy = t.clientY; st = Date.now(); tracking = true; moved = false;
+        if (e.target.closest && e.target.closest('#stageScrub, .stage-play')) tracking = false;
+      }, { passive: true });
+      wrap.addEventListener('touchmove', e => {
+        if (!tracking || !e.touches.length) return;
+        const t = e.touches[0];
+        if (Math.abs(t.clientX - sx) > 12 || Math.abs(t.clientY - sy) > 12) moved = true;
       }, { passive: true });
       wrap.addEventListener('touchcancel', () => { tracking = false; }, { passive: true });
       wrap.addEventListener('touchend', e => {
@@ -903,17 +1078,43 @@
         tracking = false;
         const t = e.changedTouches && e.changedTouches[0]; if (!t) return;
         const dx = t.clientX - sx, dy = t.clientY - sy;
-        if (Math.abs(dx) > 38 && Math.abs(dx) > Math.abs(dy) * 1.2 && Date.now() - st < 900) stepStyle(dx < 0 ? 1 : -1);
+        if (Math.abs(dx) > 38 && Math.abs(dx) > Math.abs(dy) * 1.2 && Date.now() - st < 900) {
+          stage.tapGuard = true;
+          stepStyle(dx < 0 ? 1 : -1);
+          setTimeout(() => { stage.tapGuard = false; }, 350);
+        } else if (moved) {
+          stage.tapGuard = true;
+          setTimeout(() => { stage.tapGuard = false; }, 350);
+        }
       }, { passive: true });
     }
 
     const media = el('stageMedia');
     if (media) media.addEventListener('click', e => {
       if (e.target.closest('.stage-empty') || e.target.closest('a')) return;
+      if (e.target.closest('.stage-play') || e.target.closest('#stageScrub')) return;
+      if (stage.tapGuard) { stage.tapGuard = false; return; }
       S.ui.pinnedCue = null;
       stage.last = performance.now();
-      paintOverlay(true);
+      /* 영상 탭 = 재생/일시정지 (음소거와 상관없이 한 번에) */
+      if (stage.kind === 'video' || stage.kind === 'youtube') toggleStagePlay();
+      else paintOverlay(true);
     });
+
+    /* ▶/⏸ 버튼 + 하단 시점 조절 바 */
+    const playBtn = el('stagePlay');
+    if (playBtn) playBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (e.preventDefault) e.preventDefault();
+      toggleStagePlay();
+    });
+    bindStageScrub();
+    const vd = el('stageVideo');
+    if (vd) {
+      ['play', 'pause', 'ended', 'loadedmetadata', 'durationchange', 'seeking', 'seeked'].forEach(ev =>
+        vd.addEventListener(ev, () => { syncStagePlay(); paintScrub(vd.currentTime || 0); }));
+    }
+    syncStagePlay();
 
     const big = el('stageBig');
     if (big) big.addEventListener('click', () => {
@@ -984,27 +1185,43 @@
   function pickedContext(v) {
     const it = v || {};
     const src = (S.project && S.project.source) || {};
+    /* 유튜브 ID가 없는 로컬 MP4·번들 클린 원본은 실제 파일을 Gemini에 보내야 대사가 나옵니다 */
+    let media = null;
+    if (src.type === 'video') {
+      const sv = el('stageVideo');
+      const url = src.url || (sv && stage.kind === 'video' ? (sv.currentSrc || sv.src) : '') || '';
+      if (url) media = { url: url, name: src.name || S.media.videoName || 'reel.mp4' };
+    }
     return {
       id: it.id || src.id || '',
-      url: it.url || src.url || '',
+      url: it.url || (src.type === 'youtube' ? src.url : '') || '',
       title: it.title || S.project.topic || S.project.name || '',
       channel: it.channel || src.channel || '',
       cat: it.cat || src.cat || '',
-      len: it.len || src.len || S.media.videoDur || 0
+      len: it.len || src.len || S.media.videoDur || 0,
+      media: media
     };
   }
   async function startDialogue(v, opts) {
     const ctx = pickedContext(v);
-    if (!ctx.id && !ctx.url) { updateScriptStatus('영상 속 대사'); return; }
+    const o = opts || {};
+    if (!ctx.id && !ctx.url && !ctx.media) { updateScriptStatus('영상 속 대사'); return; }
     if (!RS.ai.hasGemini()) {
       updateScriptStatus('영상 속 실제 대사 · 설정에 Gemini 키를 넣으면 자동으로 뽑습니다');
       return;
     }
     const seq = ++dialogueSeq;
     const st = el('scriptStatus');
-    if (st) st.innerHTML = '<span class="spin"></span> 영상 속 대사 듣고 번역하는 중… (20~40초)';
+    let lastMsg = ctx.media ? '영상 올리고 대사 듣는 중… (20~60초)' : '영상 속 대사 듣고 번역하는 중… (10~40초)';
+    const say = txt => { lastMsg = txt; if (seq === dialogueSeq && st) st.innerHTML = '<span class="spin"></span> ' + txt; };
+    say(lastMsg);
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      if (seq !== dialogueSeq) { clearInterval(timer); return; }
+      if (st) st.innerHTML = '<span class="spin"></span> ' + lastMsg + ' <b>' + Math.round((Date.now() - t0) / 1000) + '초</b>';
+    }, 1000);
     try {
-      const res = await RS.ai.dialogue(ctx, opts || {});
+      const res = await RS.ai.dialogue(ctx, { retry: o.retry || 0, onStatus: say });
       if (seq !== dialogueSeq) return;
       if (res.title_ko) {
         const tk = String(res.title_ko).replace(/^[\s"'“”‘’]+|[\s"'“”‘’]+$/g, '').slice(0, 34);
@@ -1019,11 +1236,15 @@
       paintOverlay(true);
       RS.toast((res.cues.length || 0) + '줄 · 실제 대사를 영상 시간에 맞춰 얹었습니다', 'ok');
       updateScriptStatus((res.cues.length || 0) + '줄 · 대사 싱크 완료');
+      return true;
     } catch (e) {
-      if (seq !== dialogueSeq) return;
+      if (seq !== dialogueSeq) return false;
       /* 상황 해설 대본으로 대신 채우지 않습니다 — 다시 뽑기를 누르면 됩니다 */
-      RS.toast('대사 추출 실패 — ' + e.message + ' · 🔄 대사 새로 뽑기를 눌러주세요', 'err');
+      RS.toast('대사 추출 실패 — ' + e.message, 'err');
       updateScriptStatus('대사 추출 실패 · 🔄 다시');
+      return false;
+    } finally {
+      clearInterval(timer);
     }
   }
 
@@ -1036,9 +1257,11 @@
     const label = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 다시 듣는 중'; }
     regenN++;
+    let ok = false;
     try {
       if (RS.ai.hasGemini()) {
-        await startDialogue(v, { retry: regenN });
+        ok = await startDialogue(v, { retry: regenN });
+        if (!ok) return;
       } else {
         const topic = ((el('aiTopic') && el('aiTopic').value) || '').trim() || p.topic || p.name;
         const res = await RS.ai.regen(p, { topic, lengthSec: 28, attempt: regenN });
@@ -1047,12 +1270,14 @@
         stage.capT = 0; stage.last = performance.now();
         paintOverlay(true);
         RS.toast('기본 대본 ' + res.cues.length + '줄 · Gemini 키를 넣으면 실제 대사로 뽑습니다', 'ok');
+        ok = true;
       }
     } catch (e) {
-      RS.toast('대사 새로 뽑기 실패: ' + e.message, 'err');
+      RS.toast('대사 새로 뽑기 실패 — ' + e.message, 'err');
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = label || '🔄 대사 새로 뽑기'; }
-      updateScriptStatus();
+      if (ok) updateScriptStatus();
+      paintScrub(stage.capT || 0);
     }
   }
 
@@ -1154,7 +1379,7 @@
       sub: Object.assign({ fontSize: 56, weight: 900, accent: '#FFFFFF', box: true, boxColor: 'rgba(0,0,0,.72)', radius: 0, pos: 0.78, autoNumber: true }, U.clone(pr.sub)),
       card: Object.assign({ on: true, style: 'square', bg: 'rgba(0,0,0,.85)', radius: 0, x: 0.07, y: 0.42, name: '베댓' }, U.clone(pr.card)),
       tag: Object.assign({ on: false, text: '' }, U.clone(pr.tag)),
-      grade: pr.grade || 'none', bright: pr.bright || 0, contrast: pr.contrast || 0, sat: pr.sat || 0,
+      grade: 'none', filter: 'none', bright: 0, contrast: 0, sat: 0,
       zoom: pr.zoom || 1, offset: pr.offset == null ? 0.5 : pr.offset, letterbox: pr.letterbox || 0,
       grain: 1, source: { type: 'sample', sample: pr.sample || 'docu' },
       cues: [{ id: 'pv', text: '핵심 #한마디', start: 0, end: 4, sfx: '', comment: { on: true, text: '이건 못 참지', name: '베댓' } }]
@@ -3428,6 +3653,7 @@
       L.push('· 원본: (아직 없음 — 1단계에서 영상을 골라주세요)');
     }
     L.push('· 편집 스타일: ' + (pr.name || '커스텀') + (pr.short ? ' — ' + pr.short : ''));
+    L.push('· 화면 필터: ' + RS.filterById(p.filter || 'none').name + (p.filter && p.filter !== 'none' ? ' (' + RS.filterCss(p.filter) + ')' : ' — 보정 없음'));
     const title = ((el('uTitle') && el('uTitle').value) || p.meta.titles[p.meta.selected] || p.meta.titles[0] || '').trim();
     L.push('· 제목: ' + (title || '(없음)'));
     const hooks = [p.hook.line1, p.hook.line2].filter(Boolean);
@@ -3683,8 +3909,9 @@
     pr.presetId = p.id;
     ['hook', 'sub', 'card', 'tag', 'bgm'].forEach(k => { if (p[k]) pr[k] = Object.assign({}, pr[k], U.clone(p[k])); });
     if (p.ratio) pr.ratio = p.ratio;
-    if (p.grade) pr.grade = p.grade;
-    ['bright', 'contrast', 'sat', 'letterbox'].forEach(k => { if (p[k] != null) pr[k] = p[k]; });
+    /* 편집 테마는 자막·제목·댓글 카드·레이아웃만 바꿉니다.
+       화면 색감은 '🎨 화면 필터'가 따로 담당하므로 여기서 건드리지 않습니다. */
+    ['letterbox'].forEach(k => { if (p[k] != null) pr[k] = p[k]; });
     // 스타일이 지정한 효과음은 베댓이 붙은 큐에만, 비어 있을 때 채웁니다
     if (p.sfx && pr.cues) pr.cues.forEach(c => { if (c.comment && c.comment.on && !c.sfx) c.sfx = p.sfx; });
     if (p.zoom) pr.zoom = p.zoom;

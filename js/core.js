@@ -259,6 +259,24 @@
     }
   ];
 
+  /* ── 화면 필터 (색감 보정) — 편집 테마와 완전히 별개입니다 ─────────
+     성현님 요청: "편집테마랑 화면 필터랑 따로 넣게해줘 맘에드는 편집테마인데
+     화면이 너무쨍하게 보정되는 불편함해소를 위함이야"
+     · 편집 테마 = 자막·제목·댓글 카드·레이아웃 (색감은 건드리지 않음)
+     · 화면 필터 = 영상에만 입히는 색감 보정. 기본값은 '원본'(보정 없음). */
+  RS.FILTERS = [
+    { id: 'none', name: '원본', short: '보정 없음', css: '' },
+    { id: 'cine', name: '시네마틱', short: '차분한 영화 톤', css: 'contrast(1.06) saturate(.94) brightness(.97) sepia(.05)' },
+    { id: 'warm', name: '웜 빈티지', short: '따뜻한 빈티지', css: 'sepia(.14) saturate(1.06) brightness(1.03) contrast(.99)' },
+    { id: 'cool', name: '쿨 선명', short: '푸른 선명함', css: 'contrast(1.04) saturate(.99) hue-rotate(6deg) brightness(1.01)' },
+    { id: 'vivid', name: '선명하게', short: '채도·대비 살짝', css: 'contrast(1.10) saturate(1.16)' },
+    { id: 'mono', name: '흑백', short: '모노 톤', css: 'grayscale(1) contrast(1.05)' }
+  ];
+  RS.filterById = id => RS.FILTERS.find(f => f.id === id) || RS.FILTERS[0];
+  RS.filterCss = function (id) {
+    return RS.filterById(id || 'none').css || '';
+  };
+
   /* ── 유튜브 쇼츠 세이프존 (1080×1920 기준) ────────────────
      우측 아이콘 열(좋아요·댓글·공유·리믹스)과 하단 UI(제목·채널명)를 침범하지 않는
      자막·카드 안전 영역. 렌더와 오류 점검이 같은 값을 씁니다. */
@@ -409,22 +427,18 @@
   };
 
   RS.presetById = id => P.find(p => p.id === id) || P[0];
-  /* 색감 프리셋 → CSS 필터 문자열 (미리보기 영상과 MP4 캔버스가 같은 문자열을 씁니다) */
+  /* 화면 필터 → CSS 필터 문자열
+     미리보기(HTML 영상)와 4단계 캔버스 렌더가 **같은 문자열**을 씁니다 → 둘이 100% 일치 */
   RS.gradeCss = function (p) {
-    const g = (p && p.grade) || 'none';
-    return {
-      none: '',
-      vivid: 'contrast(1.14) saturate(1.26)',
-      cine: 'contrast(1.1) saturate(.92) brightness(.95) sepia(.06)',
-      warm: 'sepia(.16) saturate(1.1) brightness(1.06)',
-      cool: 'hue-rotate(8deg) saturate(1.04) brightness(.98)',
-      mono: 'grayscale(1) contrast(1.08)'
-    }[g] || '';
+    /* 옛 호출 호환: p.grade가 있으면 필터 id로 읽습니다 */
+    const id = typeof p === 'string' ? p : ((p && p.filter) || 'none');
+    return RS.filterCss(id);
   };
   RS.videoFilter = function (p) {
     const b = 1 + ((p && p.bright) || 0) / 100, c = 1 + ((p && p.contrast) || 0) / 100, s = 1 + ((p && p.sat) || 0) / 100;
-    const g = RS.gradeCss(p);
-    return 'brightness(' + b.toFixed(3) + ') contrast(' + c.toFixed(3) + ') saturate(' + s.toFixed(3) + ')' + (g ? ' ' + g : '');
+    const f = RS.filterCss(p && p.filter);
+    const base = 'brightness(' + b.toFixed(3) + ') contrast(' + c.toFixed(3) + ') saturate(' + s.toFixed(3) + ')';
+    return (base + (f ? ' ' + f : '')).trim();
   };
   RS.hookStyles = { band: '상단 검은 띠', card: '흰 라운드 카드', pill: '뱃지 알약 띠', plain: '민무늬 큰 글씨' };
 
@@ -484,7 +498,8 @@
       sub: JSON.parse(JSON.stringify(p.sub)),
       card: JSON.parse(JSON.stringify({ on: p.card.on !== false, style: p.card.style, bg: p.card.bg, radius: p.card.radius, scale: p.card.scale, name: p.card.name, handle: p.card.handle, x: p.card.x, y: p.card.y })),
       tag: JSON.parse(JSON.stringify(p.tag)),
-      grade: p.grade, bright: p.bright || 0, contrast: p.contrast || 0, sat: p.sat || 0,
+      /* 색감은 테마가 아니라 '화면 필터'가 따로 담당합니다 — 기본은 원본(보정 없음) */
+      filter: 'none', grade: 'none', bright: 0, contrast: 0, sat: 0,
       zoom: p.zoom, offset: p.offset, letterbox: p.letterbox || 0,
       bgm: JSON.parse(JSON.stringify({ id: p.bgm.id, on: true, volume: p.bgm.volume, duck: p.bgm.duck })),
       voice: { rate: p.voiceRate, voiceURI: '', on: true, volume: 1, file: null, fileName: null },
@@ -691,6 +706,13 @@
       const t = RS.sanitizeLegacyText(p.tag.text);
       p.tag.text = t;
       if (!t) p.tag.on = false;
+    }
+    /* 테마↔필터 분리 이관: 예전 프로젝트는 테마가 색감까지 들고 있어서
+       그대로 두면 쨍한 보정이 남습니다. 한 번만 '원본(보정 없음)'으로 되돌립니다. */
+    if (p.filter == null) {
+      p.filter = 'none';
+      p.grade = 'none';
+      p.bright = 0; p.contrast = 0; p.sat = 0;
     }
     const mapped = RS.legacyPresetMap[p.presetId];
     const done = S.safeGet(RS.KEYS.migrated);

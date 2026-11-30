@@ -484,28 +484,29 @@
 
   /* ── grade ──────────────────────────────────────────── */
   function applyGrade(ctx, W, H, p, t) {
-    const g = p.grade || 'none';
+    /* 화면 필터(편집 테마와 별개) — 캔버스 필터를 못 쓰는 브라우저용 대체 색감 */
+    const g = (p && p.filter) || 'none';
     const b = (p.bright || 0) / 100, c = (p.contrast || 0) / 100, s = (p.sat || 0) / 100;
     if (g !== 'none' || b || c || s) {
       if (g === 'cine') {
         ctx.save();
         ctx.globalCompositeOperation = 'overlay';
         const gg = ctx.createLinearGradient(0, 0, 0, H);
-        gg.addColorStop(0, 'rgba(70,120,150,.30)');
+        gg.addColorStop(0, 'rgba(70,120,150,.16)');
         gg.addColorStop(.55, 'rgba(20,24,30,0)');
-        gg.addColorStop(1, 'rgba(0,0,0,.55)');
+        gg.addColorStop(1, 'rgba(0,0,0,.32)');
         ctx.fillStyle = gg; ctx.fillRect(0, 0, W, H);
         ctx.restore();
       } else if (g === 'warm') {
         ctx.save(); ctx.globalCompositeOperation = 'overlay';
-        ctx.fillStyle = 'rgba(255,150,60,.20)'; ctx.fillRect(0, 0, W, H); ctx.restore();
+        ctx.fillStyle = 'rgba(255,150,60,.10)'; ctx.fillRect(0, 0, W, H); ctx.restore();
       } else if (g === 'cool') {
         ctx.save(); ctx.globalCompositeOperation = 'overlay';
-        ctx.fillStyle = 'rgba(60,120,255,.22)'; ctx.fillRect(0, 0, W, H); ctx.restore();
+        ctx.fillStyle = 'rgba(60,120,255,.10)'; ctx.fillRect(0, 0, W, H); ctx.restore();
       } else if (g === 'vivid') {
         ctx.save(); ctx.globalCompositeOperation = 'overlay';
-        ctx.fillStyle = 'rgba(255,90,40,.10)'; ctx.fillRect(0, 0, W, H);
-        ctx.fillStyle = 'rgba(20,40,80,.14)'; ctx.fillRect(0, 0, W, H); ctx.restore();
+        ctx.fillStyle = 'rgba(255,90,40,.05)'; ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = 'rgba(20,40,80,.06)'; ctx.fillRect(0, 0, W, H); ctx.restore();
       } else if (g === 'mono') {
         ctx.save(); ctx.globalCompositeOperation = 'saturation';
         ctx.fillStyle = 'hsl(0,0%,50%)'; ctx.fillRect(0, 0, W, H); ctx.restore();
@@ -528,7 +529,7 @@
   function drawVignette(ctx, W, H, p) {
     const v = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.22, W / 2, H / 2, Math.max(W, H) * 0.72);
     v.addColorStop(0, 'rgba(0,0,0,0)');
-    v.addColorStop(1, 'rgba(0,0,0,' + (p.grade === 'none' ? '.28' : '.42') + ')');
+    v.addColorStop(1, 'rgba(0,0,0,' + ((p.filter || 'none') === 'none' ? '.28' : '.34') + ')');
     ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
   }
 
@@ -648,7 +649,7 @@
     } else {
       R.drawSample(ctx, W, H, src.sample || 'docu', t);
     }
-    applyGrade(ctx, W, H, { grade: p.grade, bright: p.bright, contrast: p.contrast, sat: p.sat });
+    applyGrade(ctx, W, H, { filter: p.filter, bright: p.bright, contrast: p.contrast, sat: p.sat });
     // dark scrim top and bottom
     let g = ctx.createLinearGradient(0, 0, 0, H);
     g.addColorStop(0, 'rgba(0,0,0,.72)'); g.addColorStop(.34, 'rgba(0,0,0,.10)');
