@@ -667,7 +667,7 @@
     const s = RS.cleanKey(k);
     if (!s) return 'none';
     if (/^AIza[0-9A-Za-z_\-]{30,}$/.test(s)) return 'aiza';
-    if (/^AQ\.[0-9A-Za-z_\-]{10,}$/.test(s)) return 'aq';
+    if (/^AQ\.[0-9A-Za-z_\-]{6,}$/i.test(s)) return 'aq';
     return 'other';
   };
 
