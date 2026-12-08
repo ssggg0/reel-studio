@@ -24,6 +24,7 @@
 
   function init() {
     RS.bootState();
+    RS.onKeyStatus = updateMode;   /* Gemini 키 검증 결과가 오면 배지를 다시 그립니다 */
     el('projName').value = S.project.name || '내 첫 쇼츠';
     setupVideoEl();
     bindTabs();
@@ -55,22 +56,76 @@
     if (!RS.store.loadProject()) {
       /* 첫 화면은 조용히 열립니다 */
     }
+    /* 키가 저장돼 있으면 화면을 막지 않고 한 번만 실제 검증 (세션 캐시) */
+    if (RS.ai.hasGemini && RS.ai.hasGemini()) RS.ai.checkGemini();
     document.fonts && document.fonts.ready.then(() => { drawStatic(); });
   }
 
   /* ── mode / meta ────────────────────────────────────── */
+  /* 상단 배지 — 키가 있다는 것만으로 초록불을 켜지 않습니다.
+     실제 검증 결과(ok/invalid/denied/checking)로만 'API 연결됨'을 보여 줍니다. */
   function updateMode() {
-    const n = (RS.ai.hasGemini() ? 1 : 0) + (RS.ai.hasYouTube() ? 1 : 0);
+    const g = RS.ai.keyOf ? RS.ai.keyOf() : RS.cleanKey(S.settings.gemini);
+    const yt = RS.ai.hasYouTube();
+    const gs = g ? (RS.ai.geminiState ? RS.ai.geminiState() : 'unknown') : 'none';
+    const note = (RS.ai.geminiNote && RS.ai.geminiNote()) || '';
     const pill = el('modePill'), txt = el('modeText');
-    pill.classList.toggle('live', n > 0);
-    txt.textContent = n === 0 ? '데모 모드' : n >= 2 ? 'API 연결됨' : '일부 연결';
+    const bad = (gs === 'invalid' || gs === 'denied');
+    const waiting = !!g && (gs === 'checking' || gs === 'unknown');
+    const live = !!g && gs === 'ok';
     const src = RS.tube && RS.tube.keySource ? RS.tube.keySource() : 'none';
-    pill.title = src === 'saved' ? '내 키로 유튜브 실시간 연결됨'
-      : src === 'builtin' ? '기본 키로 유튜브 실시간 연결됨 · 설정에서 내 키로 바꿀 수 있어요'
-      : '키가 없어 샘플로 보여줍니다';
-    const db = el('demoBanner'); if (db) db.hidden = RS.ai.hasYouTube();
-    const nk = el('needKey'); if (nk) nk.hidden = RS.ai.hasGemini();
-    const am = el('aiMode'); if (am) am.textContent = RS.ai.hasGemini() ? 'Gemini 연결' : '데모 생성';
+    const ytTitle = src === 'saved' ? '내 키로 유튜브 실시간 연결됨'
+      : src === 'builtin' ? '기본 키로 유튜브 실시간 연결됨'
+      : 'YouTube 키가 없어 샘플로 보여줍니다';
+
+    let text, title;
+    if (bad) {
+      text = '키 확인 필요';
+      title = note || 'Gemini가 이 키를 거부했습니다 — ⚙설정에서 다시 확인해 주세요';
+    } else if (live) {
+      text = 'API 연결됨';
+      title = 'Gemini 키 정상 확인 · 영상 속 대사 실시간 추출';
+    } else if (waiting) {
+      text = '연결 확인 중';
+      title = 'Gemini 키가 실제로 통하는지 확인하는 중…';
+    } else if (g && gs === 'error') {
+      text = '연결 확인 불가';
+      title = note || '지금 Gemini 연결을 확인하지 못했습니다 — 잠시 뒤 다시 확인합니다';
+    } else if (!g && yt) {
+      text = '일부 연결';
+      title = 'Gemini 키가 없어 데모 대본 · ' + ytTitle;
+    } else {
+      text = '데모 모드';
+      title = 'Gemini 키를 넣으면 실제 대사로 뽑습니다';
+    }
+
+    if (pill) {
+      pill.classList.toggle('live', live);
+      pill.classList.toggle('bad', bad);
+      pill.classList.toggle('wait', !live && !bad && (waiting || (!!g && gs === 'error')));
+    }
+    if (txt) txt.textContent = text;
+    if (pill) pill.title = title;
+
+    const db = el('demoBanner'); if (db) db.hidden = yt;
+    const nk = el('needKey');
+    if (nk) {
+      const nt = el('needKeyText'), ntl = el('needKeyTail');
+      if (bad) {
+        nk.hidden = false;
+        if (nt) nt.textContent = 'Gemini 키가 거부됐어요 — ';
+        if (ntl) ntl.textContent = '를 다시 넣어주세요';
+      } else if (!g) {
+        nk.hidden = false;
+        if (nt) nt.textContent = '영상 속 실제 대사로 뽑으려면 ';
+        if (ntl) ntl.textContent = '를 넣어주세요 (1분)';
+      } else {
+        nk.hidden = true;
+      }
+    }
+    const am = el('aiMode');
+    if (am) am.textContent = live ? 'Gemini 연결' : bad ? 'Gemini 키 확인 필요'
+      : g ? 'Gemini 연결 확인 중' : '데모 생성';
   }
 
   function updateMetaLine() {
@@ -3744,10 +3799,11 @@
 
   /* ── settings ───────────────────────────────────────── */
   function openSettings() {
-    el('stYtKey').value = S.settings.youtube || '';
-    el('stGemKey').value = S.settings.gemini || '';
+    const ytK = RS.cleanKey(S.settings.youtube), gK = RS.cleanKey(S.settings.gemini);
+    el('stYtKey').value = ytK;
+    el('stGemKey').value = gK;
     el('stYtState').textContent = '';
-    el('stGemState').textContent = '';
+    paintGemState(gK ? RS.ai.geminiState() : 'none');
     const p = S.project;
     el('stSubSize').value = p.sub.fontSize || 62;
     el('stSubSizeVal').textContent = p.sub.fontSize || 62;
@@ -3764,6 +3820,23 @@
   function normHex(v, d) {
     if (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)) return v;
     return d;
+  }
+  /* 설정의 Gemini 키 상태 문구/색 */
+  function setGemState(text, tone) {
+    const n = el('stGemState'); if (!n) return;
+    n.textContent = text;
+    n.style.color = tone === 'ok' ? 'var(--green)' : tone === 'bad' ? 'var(--red)'
+      : tone === 'warn' ? 'var(--amber)' : 'var(--mut)';
+  }
+  function paintGemState(state) {
+    const note = (RS.ai.geminiNote && RS.ai.geminiNote()) || '';
+    if (state === 'ok') setGemState('✓ 정상 · Gemini가 이 키를 받습니다', 'ok');
+    else if (state === 'invalid') setGemState('✕ ' + (note || '키가 거부됐습니다 — 다시 확인해 주세요'), 'bad');
+    else if (state === 'denied') setGemState('✕ ' + (note || '이 키로는 Gemini를 쓸 수 없습니다(403)'), 'bad');
+    else if (state === 'checking') setGemState('확인 중…', 'mut');
+    else if (state === 'none') setGemState('키 없음 · 데모 대본으로 만듭니다', 'mut');
+    else if (state === 'error') setGemState('· ' + (note || '연결을 확인하지 못했습니다 — 잠시 뒤 다시'), 'warn');
+    else setGemState('', 'mut');
   }
   function renderPresetSelect() {
     const sel = el('stPresetSelect');
@@ -3784,32 +3857,52 @@
     el('stHookBg').addEventListener('input', e => { S.project.hook.bg = e.target.value; restyle(); });
     el('stSubBox').addEventListener('change', e => { S.project.sub.box = e.target.checked; restyle(); });
     el('stCardOn').addEventListener('change', e => { S.project.card.on = e.target.checked; restyle(); });
-    el('stSaveKeys').addEventListener('click', () => {
-      S.settings.youtube = el('stYtKey').value.trim();
-      S.settings.gemini = el('stGemKey').value.trim();
+    el('stSaveKeys').addEventListener('click', async () => {
+      /* 붙여넣은 값의 공백·줄바꿈·따옴표는 저장 전에 걷어냅니다 (화면에도 정리된 값으로) */
+      const yt = RS.cleanKey(el('stYtKey').value);
+      const gm = RS.cleanKey(el('stGemKey').value);
+      el('stYtKey').value = yt; el('stGemKey').value = gm;
+      S.settings.youtube = yt;
+      S.settings.gemini = gm;
       RS.store.saveSettings(S.settings);
       updateMode();
       RS.toast('키를 저장했습니다 (이 브라우저에만)', 'ok');
+      /* Gemini 키는 저장하자마자 실제로 통하는지 확인합니다 */
+      if (!gm) { paintGemState('none'); return; }
+      setGemState('확인 중…', 'mut');
+      const st = await RS.ai.checkGemini({ force: true });
+      paintGemState(st);
+    });
+    /* Gemini 칸에 YouTube용 키(AIza…)를 붙여넣으면 바로 알려 줍니다 */
+    el('stGemKey').addEventListener('input', () => {
+      const v = RS.cleanKey(el('stGemKey').value);
+      if (!v) { setGemState('', 'mut'); return; }
+      if (/^AIza/.test(v) && S.settings.gemini && S.settings.gemini !== v) {
+        setGemState('YouTube용 키(AIza…)로 보입니다 — Gemini 키를 넣어주세요', 'warn');
+      }
     });
     el('stClearKeys').addEventListener('click', async () => {
       if (!(await RS.confirm('키 지우기', '저장된 API 키 3개를 지웁니다. 계속할까요?'))) return;
       S.settings = {}; RS.store.saveSettings({});
       el('stYtKey').value = ''; el('stGemKey').value = '';
+      paintGemState('none');
       updateMode(); RS.toast('키를 지웠습니다');
     });
     el('stYtTest').addEventListener('click', async () => {
-      const k = el('stYtKey').value.trim();
+      const k = RS.cleanKey(el('stYtKey').value);
+      el('stYtKey').value = k;
       if (!k) { el('stYtState').textContent = '키를 넣어주세요'; return; }
       el('stYtState').textContent = '확인 중…';
       try { await RS.tube.testKey(k); el('stYtState').textContent = '✓ 정상'; el('stYtState').style.color = 'var(--lime)'; }
       catch (e) { el('stYtState').textContent = '✕ ' + e.message; el('stYtState').style.color = '#FFB4B4'; }
     });
     el('stGemTest').addEventListener('click', async () => {
-      const k = el('stGemKey').value.trim();
-      if (!k) { el('stGemState').textContent = '키를 넣어주세요'; return; }
-      el('stGemState').textContent = '확인 중…';
-      try { const n = await RS.ai.testGemini(k); el('stGemState').textContent = '✓ 정상 · 모델 ' + n + '개'; el('stGemState').style.color = 'var(--lime)'; }
-      catch (e) { el('stGemState').textContent = '✕ ' + e.message; el('stGemState').style.color = '#FFB4B4'; }
+      const k = RS.cleanKey(el('stGemKey').value);
+      el('stGemKey').value = k;
+      if (!k) { setGemState('키를 넣어주세요', 'warn'); return; }
+      setGemState('확인 중…', 'mut');
+      try { const n = await RS.ai.testGemini(k); setGemState('✓ 정상 · 모델 ' + n + '개', 'ok'); }
+      catch (e) { setGemState('✕ ' + e.message, 'bad'); }
     });
     el('stPresetSelect').addEventListener('change', () => {
       const cur = S.presets.find(p => p.id === el('stPresetSelect').value);

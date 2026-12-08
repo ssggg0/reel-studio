@@ -649,6 +649,28 @@
   /* 발굴 기본 추천도 해외 밈·글로벌 클립이 앞에 오도록 */
   RS.demoDiscover = RS.rank.mix(RS.demoDiscover);
 
+  /* ── API 키 정리 ────────────────────────────────────────
+     붙여넣을 때 딸려오는 앞뒤 공백·줄바꿈·따옴표·라벨을 걷어냅니다.
+     키는 공백을 쓰지 않으므로 안쪽에 섞인 공백도 지웁니다(모바일에서 줄바꿈되며 끊긴 키). */
+  RS.cleanKey = function (v) {
+    let s = String(v == null ? '' : v);
+    s = s.replace(/[\u200b-\u200d\ufeff\u00a0]/g, '');            /* 보이지 않는 문자 */
+    s = s.trim();
+    s = s.replace(/^(?:x-goog-api-key|authorization|api[\s_-]?key)\s*[:=]\s*/i, '');
+    s = s.replace(/^bearer\s+/i, '');
+    s = s.replace(/^["'“”‘’「」`\s]+|["'“”‘’「」`\s]+$/g, '');      /* 감싼 따옴표 */
+    s = s.replace(/[\s]+/g, '');                                  /* 안쪽 공백·줄바꿈 */
+    return s.trim();
+  };
+  /* 키 종류 힌트 — YouTube Data API 키는 AIza…, Gemini 신형 키는 AQ.… */
+  RS.keyKind = function (k) {
+    const s = RS.cleanKey(k);
+    if (!s) return 'none';
+    if (/^AIza[0-9A-Za-z_\-]{30,}$/.test(s)) return 'aiza';
+    if (/^AQ\.[0-9A-Za-z_\-]{10,}$/.test(s)) return 'aq';
+    return 'other';
+  };
+
   /* ── storage ─────────────────────────────────────────── */
   const K = RS.KEYS = { project: 'reelstudio.project.v1', settings: 'reelstudio.settings.v1', presets: 'reelstudio.presets.v1', migrated: 'reelstudio.migrated.v2' };
   const S = RS.store = {
@@ -674,8 +696,18 @@
   RS.bootState = function () {
     const st = RS.state;
     st.settings = S.loadSettings();
+    /* 저장된 키의 공백·줄바꿈·따옴표를 한 번 정리합니다 (예전에 그대로 붙여넣은 값 포함) */
+    (function cleanStoredKeys() {
+      let changed = false;
+      ['youtube', 'gemini'].forEach(f => {
+        if (st.settings[f] == null) return;
+        const c = RS.cleanKey(st.settings[f]);
+        if (c !== st.settings[f]) { st.settings[f] = c; changed = true; }
+      });
+      if (changed) { try { S.saveSettings(st.settings); } catch (e) {} }
+    })();
     /* 예전에 잘못 붙여넣은 키(모양이 다른 값)는 무시하고 기본 키로 돌립니다 */
-    if (st.settings && st.settings.youtube && !/^AIza[0-9A-Za-z_\-]{30,}$/.test(String(st.settings.youtube).replace(/\s+/g, ''))) {
+    if (st.settings && st.settings.youtube && !/^AIza[0-9A-Za-z_\-]{30,}$/.test(RS.cleanKey(st.settings.youtube))) {
       st.settings.youtubeBad = st.settings.youtube;
       st.settings.youtube = '';
       try { S.saveSettings(st.settings); } catch (e) {}

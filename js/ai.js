@@ -20,7 +20,116 @@
   const coolUntil = {};
   const COOL_MS = 10 * 60 * 1000;
 
-  AI.hasGemini = () => !!(RS.state.settings && RS.state.settings.gemini);
+  /* ── Gemini 키 상태 (실제 검증 · 세션 캐시) ────────────────
+     예전에는 문자열이 있기만 하면 'API 연결됨'을 띄워서, 공백이 섞였거나
+     YouTube 키가 들어간 잘못된 값도 연결된 것처럼 보였습니다.
+     가벼운 모델 목록 조회 1회로 키가 실제로 통하는지 확인하고 그 결과로 배지를 그립니다. */
+  const MODELS_URL = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1';
+  const CHECK_STORE = 'reelstudio.keycheck.v1';
+  let keyState = { key: '', state: 'none', status: 0, msg: '' }; /* 현재 화면에 보여 줄 상태 */
+  let inflight = null;
+
+  const clean = k => (RS.cleanKey ? RS.cleanKey(k) : String(k == null ? '' : k).trim());
+  AI.cleanKey = clean;
+  AI.keyOf = () => clean(RS.state.settings && RS.state.settings.gemini);
+  AI.hasGemini = () => !!AI.keyOf();
+
+  function fpOf(k) { const s = clean(k); return s ? s.length + ':' + s.slice(-6) : ''; }
+  function notify() {
+    try { if (typeof RS.onKeyStatus === 'function') RS.onKeyStatus(keyState); } catch (e) {}
+  }
+  function readSavedCheck() {
+    try { const j = JSON.parse(sessionStorage.getItem(CHECK_STORE) || 'null'); return (j && j.fp) ? j : null; } catch (e) { return null; }
+  }
+  function writeSavedCheck(v) { try { sessionStorage.setItem(CHECK_STORE, JSON.stringify(v)); } catch (e) {} }
+
+  function mapStatus(status, body) {
+    const b = String(body || '');
+    if (status === 401) return 'invalid';
+    if (status === 400 && /API_KEY_INVALID|API key not valid|invalid api key/i.test(b)) return 'invalid';
+    if (status === 403) return 'denied';
+    if (status === 429) return 'ok';   /* 키는 인정됐고 한도만 참 */
+    return 'error';
+  }
+  function describe(state, status, key, body) {
+    if (state === 'ok') return status === 429
+      ? '키는 정상 · 지금은 무료 한도가 찼습니다(429)'
+      : 'Gemini 키 정상 확인';
+    if (state === 'invalid') return 'Gemini가 이 키를 거부했어요 (API_KEY_INVALID)';
+    if (state === 'denied') return /^AIza/.test(clean(key))
+      ? 'YouTube용 키(AIza…) 같아요 — Gemini 키를 넣어주세요'
+      : '이 키로는 Gemini를 쓸 수 없어요 (403 권한 없음)';
+    if (state === 'checking') return '연결 확인 중…';
+    if (state === 'none') return 'Gemini 키 없음 — 데모 대본으로 만듭니다';
+    if (state === 'error') return String(body || '') === 'timeout'
+      ? '확인이 늦어 확인하지 못했습니다 — 잠시 뒤 다시'
+      : '연결을 확인하지 못했습니다 — 잠시 뒤 다시';
+    return '아직 확인 전';
+  }
+
+  /* 실제 호출에서 키 문제(400·401·403)를 만나면 배지를 바로 '키 확인 필요'로 */
+  function markProblem(status, body, key) {
+    const k = clean(key || AI.keyOf());
+    const state = (status === 401 || (status === 400 && /API_KEY_INVALID|API key not valid|invalid api key/i.test(String(body || ''))))
+      ? 'invalid' : 'denied';
+    keyState = { key: k, state, status, msg: describe(state, status, k, body) };
+    writeSavedCheck({ fp: fpOf(k), state, status, msg: keyState.msg, at: Date.now() });
+    notify();
+  }
+  AI.noteKeyProblem = markProblem;
+
+  /* 현재 저장된 키의 상태: none | unknown(확인 전) | checking | ok | invalid | denied | error */
+  AI.geminiState = function () {
+    const k = AI.keyOf();
+    if (!k) return 'none';
+    if (keyState.key !== k) return 'unknown';
+    return keyState.state;
+  };
+  AI.geminiNote = () => { const k = AI.keyOf(); return keyState.key === k ? keyState.msg : ''; };
+
+  /* 검증 1회 (세션 캐시) — force를 주면 다시 확인 */
+  AI.checkGemini = function (opts) {
+    const o = opts || {};
+    const k = AI.keyOf();
+    if (!k) { keyState = { key: '', state: 'none', status: 0, msg: describe('none') }; notify(); return Promise.resolve('none'); }
+    const fp = fpOf(k);
+    const saved = readSavedCheck();
+    if (!o.force && saved && saved.fp === fp) {
+      const stale = saved.state === 'error' && (Date.now() - (saved.at || 0)) > 60000;
+      if (!stale) {
+        keyState = { key: k, state: saved.state, status: saved.status || 0, msg: saved.msg || describe(saved.state) };
+        notify();
+        return Promise.resolve(saved.state);
+      }
+    }
+    if (inflight && inflight.fp === fp && !o.force) return inflight.p;
+    keyState = { key: k, state: 'checking', status: 0, msg: describe('checking') };
+    notify();
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const tm = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 9000) : null;
+    const p = (async () => {
+      let state = 'error', status = 0, body = '';
+      try {
+        const res = await fetch(MODELS_URL, { headers: { 'x-goog-api-key': k }, signal: ctrl ? ctrl.signal : undefined });
+        status = res.status;
+        if (res.ok) state = 'ok';
+        else {
+          try { body = await res.text(); } catch (e) {}
+          state = mapStatus(res.status, body);
+        }
+      } catch (e) {
+        state = 'error';
+        body = (e && e.name === 'AbortError') ? 'timeout' : 'network';
+      } finally { if (tm) clearTimeout(tm); }
+      const msg = describe(state, status, k, body);
+      keyState = { key: k, state, status, msg };
+      writeSavedCheck({ fp, state, status, msg, at: Date.now() });
+      notify();
+      return state;
+    })();
+    inflight = { fp, p };
+    return p;
+  };
   /* 저장된 키가 없어도 기본 키로 실시간이 돌기 때문에, 키가 하나라도 있으면 연결로 봅니다 */
   AI.hasYouTube = () => !!(RS.tube && RS.tube.hasKey ? RS.tube.hasKey() : (RS.state.settings && RS.state.settings.youtube));
 
@@ -29,7 +138,7 @@
   /* ── 오류 문구 (성현님이 원인을 바로 알 수 있게 한국어로) ── */
   function friendlyError(status, body) {
     const b = String(body || '');
-    if (status === 400 && /API key not valid|API_KEY_INVALID|invalid api key/i.test(b)) {
+    if (status === 401 || (status === 400 && /API key not valid|API_KEY_INVALID|invalid api key/i.test(b))) {
       return 'Gemini 키가 거부되었습니다 — ⚙설정에서 키를 다시 확인해 주세요';
     }
     if (status === 403) return '이 키로는 이 모델을 쓸 수 없습니다(403) — ⚙설정의 키·권한을 확인해 주세요';
@@ -179,6 +288,8 @@
       err.busy = (res.status === 503 || res.status === 500 || res.status === 502 || res.status === 504);
       err.quota = (res.status === 429);
       err.keyProblem = (res.status === 401 || res.status === 403 || (res.status === 400 && /API key|API_KEY/i.test(body)));
+      /* 키 문제를 만나면 상단 배지를 바로 '키 확인 필요'로 */
+      if (err.keyProblem && (res.status === 400 || res.status === 401 || res.status === 403)) markProblem(res.status, body, key);
       /* 혼잡은 순간적인 경우가 많아 한 번은 같은 모델로 바로 재시도 */
       if (err.busy && attempt === 0) { await sleep(900); continue; }
       throw err;
@@ -1091,10 +1202,18 @@ ${JSON.stringify(list)}
 
   /* ── 연결 테스트 (모델 목록이 아니라 실제 생성까지 해봅니다) ── */
   AI.testGemini = async function (key) {
-    const k = String(key || '').trim();
+    const k = clean(key);
     if (!k) throw new Error('키가 비어 있습니다');
-    const list = await fetch('https://generativelanguage.googleapis.com/v1beta/models', { headers: { 'x-goog-api-key': k } });
-    if (!list.ok) throw new Error('키가 거부되었습니다 (' + list.status + ')');
+    const list = await fetch(MODELS_URL, { headers: { 'x-goog-api-key': k } });
+    if (!list.ok) {
+      let b = ''; try { b = await list.text(); } catch (e) {}
+      markProblem(list.status, b, k);
+      if (list.status === 403 && /^AIza/.test(k)) throw new Error('YouTube용 키 같습니다(403) — Gemini 키를 넣어주세요');
+      throw new Error('키가 거부되었습니다 (' + list.status + ')');
+    }
+    writeSavedCheck({ fp: fpOf(k), state: 'ok', status: 200, msg: describe('ok', 200, k, ''), at: Date.now() });
+    keyState = { key: k, state: 'ok', status: 200, msg: describe('ok', 200, k, '') };
+    notify();
     const d = await list.json();
     const n = (d.models || []).length;
     /* 진짜로 한 번 생성해서 되는 모델을 확인합니다 */

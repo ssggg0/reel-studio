@@ -87,6 +87,12 @@ h1,h2,h3{margin:0;font-weight:800;letter-spacing:-.035em;color:var(--tx)}
 .status-pill .dot{width:6px;height:6px;border-radius:50%;background:var(--amber)}
 .status-pill.live .dot{background:var(--green);box-shadow:0 0 0 3px rgba(5,150,105,.14)}
 .status-pill.live{color:var(--green);border-color:#BBF7D0;background:var(--green-t)}
+/* 키가 거부된 상태 — 초록불 대신 경고 */
+.status-pill.bad .dot{background:var(--red);box-shadow:0 0 0 3px rgba(220,38,38,.14)}
+.status-pill.bad{color:var(--red);border-color:#FECACA;background:var(--red-t)}
+/* 확인 중 / 확인 실패 */
+.status-pill.wait .dot{background:var(--amber)}
+.status-pill.wait{color:var(--amber);border-color:#FDE68A;background:var(--amber-t)}
 .icon-btn{
   width:36px;height:36px;border-radius:11px;display:grid;place-items:center;
   border:1px solid var(--line);background:#fff;color:var(--tx2);font-size:15px;
